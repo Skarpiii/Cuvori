@@ -58,6 +58,10 @@
 // name with "_", an ending of one letter) but production's older code (13 October) reads, and would use if deployed again,
 // sending it the secret database key: the note said only "not a web address", without the warning another project's
 // address gets (tests/attack-check-nov26.mjs, E2). Now it warns, but not for Cuvori's own address with a dot at the end.
+// A26b 1,632 ways of writing SUPABASE_URL, each loaded on its own: that warning stopped every payment function at startup
+// for 108 of them, an address whose name is only a dot ("https://./", also written %2e or as a full-width dot), which had
+// only given a note before. Every one must start, use Cuvori's own address (or a test one on a computer), and warn exactly
+// when production would use another address with a name.
 // Check of 23 November: A18 an address setting written in a way production's older code (13 October) can't read — semicolons
 // between the addresses in ALLOWED_ORIGINS, two slashes at the end, a list with no address in it — stopped every payment
 // function there at its next deploy while this code said nothing; now the admin page says so, naming only the setting.
@@ -462,6 +466,34 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     vuln(!works(r) || !n.length || n.some(warns) || (r.notes || []).some(x => x.startsWith("SUPABASE_URL")),
       `A26 ${name} ${JSON.stringify(v)} (production's older code would use ${PROD(v)}) -> notes: ${JSON.stringify(n).slice(0, 200)} (a note, without the warning about the secret database key)`);
   }
+  // A26b 1,632 ways of writing SUPABASE_URL (6 beginnings x 34 names x 8 endings), each loaded on its own
+  const names = [".", "..", "...", "%2e", "%2E", "%2e%2e", "\u3002", "\uff0e", "\uff61", ".%2e", "a.", "a..", ".a", "203.0.113.7", "203.0.113.7.", "[::1]", "[2001:db8::7]", "localhost", "localhost.", "127.0.0.1", "127.0.0.1.",
+    "tnxujwlfatcvxzevllfr.supabase.co", "tnxujwlfatcvxzevllfr.supabase.co.", "tnxujwlfatcvxzevllfr.supabase.co..", "abcdefghijklmnopqrst.supabase.co.", "my_project.supabase.co", "x.c", "x.c.", "0x7f.1", "2130706433", "xn--a.io", "-a.io", "a-.io", "*.io"];
+  const ways = [];
+  for (const b of ["https://", "HTTPS://", "http://", "https:", "//", ""]) for (const h of names) for (const e of ["", "/", ":8443/", ":443/", ":0/", ":/", "/x", "//"]) ways.push(b + h + e);
+  const SWEEP = `
+    const { pathToFileURL } = await import("node:url"), cases = JSON.parse(process.env.T_CASES), res = [];
+    Object.assign(process.env, { URL: "https://cuvori.netlify.app", SITE_URL: "https://cuvori.io", STRIPE_SECRET_KEY: "sk_test_abc123", SUPABASE_SERVICE_ROLE_KEY: "eyJ.a.b", STRIPE_WEBHOOK_SECRET: "whsec_x" });
+    console.error = () => {};
+    for (let i = 0; i < cases.length; i++) {
+      process.env.SUPABASE_URL = cases[i];
+      try { const m = await import(pathToFileURL(process.env.T_ROOT + "/netlify/lib/cuvori.mjs").href + "?way=" + i);
+        res.push({ url: m.SUPABASE_URL, warn: m.SETTINGS_NOTES.some(n => n.startsWith("SUPABASE_URL") && /never deploy production/.test(n)) }); }
+      catch (e) { res.push({ error: String(e && e.message).slice(0, 60) }); }
+    }
+    console.log("RESULT " + JSON.stringify(res));`;
+  const sw = spawnSync(process.execPath, ["--input-type=module", "-e", SWEEP], { env: { PATH: process.env.PATH, HOME: process.env.HOME, T_ROOT: root, T_CASES: JSON.stringify(ways) }, encoding: "utf8", timeout: 300000, maxBuffer: 64 << 20 });
+  const res = JSON.parse(((sw.stdout || "").split("\n").find(l => l.startsWith("RESULT ")) || "RESULT []").slice(7));
+  const LOCAL = ["localhost", "127.0.0.1", "[::1]"];
+  // what production would do: use another address with a name (warn), or Cuvori's own, a test one on a computer, one with no
+  // name left once the dot at its end is taken off ("https://./": it reaches nothing), or stop (no warning)
+  const wantWarn = (v) => { const o = PROD(v); if (!o) return false; const u = new URL(o), h = u.hostname.replace(/[.]$/, "");
+    return !!h && !LOCAL.includes(h) && `${u.protocol}//${h}${u.port ? ":" + u.port : ""}` !== P; };
+  const stops = ways.filter((v, i) => !res[i] || res[i].error);
+  const other = ways.filter((v, i) => res[i] && !res[i].error && res[i].url !== P && !LOCAL.includes(new URL(res[i].url).hostname));
+  const told = ways.filter((v, i) => res[i] && !res[i].error && res[i].warn !== wantWarn(v));
+  vuln(res.length !== ways.length || stops.length || other.length || told.length,
+    `A26b ${ways.length} ways of writing SUPABASE_URL, each loaded on its own -> loaded ${res.length}; the payment code stops: ${stops.length}${stops.length ? " " + JSON.stringify(stops.slice(0, 4)) : ""}; another address used: ${other.length}; warned wrongly about production: ${told.length}${told.length ? " " + JSON.stringify(told.slice(0, 3)) : ""} (production would use another address in ${ways.filter(wantWarn).length}; must be: every one starts, none uses another address, none warned wrongly)`);
 }
 { // A18 (check of 23 November) an address setting written in a way production's older code can't read. Production
   // (cuvori.netlify.app) still runs the code of 13 October, which reads SITE_URL, SUPABASE_URL and ALLOWED_ORIGINS strictly and
