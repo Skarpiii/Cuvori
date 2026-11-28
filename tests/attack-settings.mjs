@@ -54,6 +54,10 @@
 // decides whether an entry becomes an allowed website. It could be broken in any one of 10 ways (no 253 limit, parts of 64,
 // any sign in a part, no rule for the ending, a one-letter ending, digits in the ending, a name of one part, "_", "-" at the
 // edge of a part, an empty part) and every check here still passed; only switching it off was noticed.
+// Check of 28 November 2026: A26 SUPABASE_URL an address the host-name rule refuses (one ending in a dot, an IP address, a
+// name with "_", an ending of one letter) but production's older code (13 October) reads, and would use if deployed again,
+// sending it the secret database key: the note said only "not a web address", without the warning another project's
+// address gets (tests/attack-check-nov26.mjs, E2). Now it warns, but not for Cuvori's own address with a dot at the end.
 // Check of 23 November: A18 an address setting written in a way production's older code (13 October) can't read — semicolons
 // between the addresses in ALLOWED_ORIGINS, two slashes at the end, a list with no address in it — stopped every payment
 // function there at its next deploy while this code said nothing; now the admin page says so, naming only the setting.
@@ -422,7 +426,42 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
   const said = (r.notes || []).map(n => /^ALLOWED_ORIGINS has (\d+) entr(y|ies) that (is|are) not one web address/.exec(n)).find(Boolean);
   const repeated = /zzzz|aaaaaaaa|a_b|a\*b|-a\.|a-\.|\.\.|io1|cuvori\.i[^o]|eyj|qwerty/i.test(JSON.stringify(r.notes || []) + (r.body || "") + r.log);
   vuln(!works(r) || got.length !== 2 + KEEP.length || !said || +said[1] !== OUT.length || repeated,
-    `A25 ALLOWED_ORIGINS with ${KEEP.length} host names at the limits and ${OUT.length} just past them -> ${got.length} allowed; the admin is told ${said ? said[1] : "nothing"} ${said && said[1] === "1" ? "entry is" : "entries are"} not one web address; repeated: ${repeated ? "YES" : "no"} (must be ${2 + KEEP.length} allowed: Cuvori's own 2 and the ${KEEP.length}; told ${OUT.length}; nothing typed repeated)`);
+    `A25 ALLOWED_ORIGINS with ${KEEP.length} host names at the limits and ${OUT.length} just past them -> ${got.length}allowed; the admin is told ${said ? said[1] : "nothing"} ${said && said[1] === "1" ? "entry is" : "entries are"} not one web address; repeated: ${repeated ? "YES" : "no"} (must be ${2 + KEEP.length} allowed: Cuvori's own 2 and the ${KEEP.length}; told ${OUT.length}; nothing typed repeated)`);
+}
+{ // A26 (check of 28 November 2026) SUPABASE_URL an address the host-name rule refuses but production's older code reads: the
+  // note warns that production, if deployed again, would send that address the secret database key. PROD: production's own
+  // rule (configuredOrigin, netlify/lib/cuvori.mjs at commit 7131dd0): the address it would use, or null when it stops.
+  const PROD = (value) => { let url; try { url = new URL(value.trim()); } catch { return null; }
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return (url.protocol !== "https:" && !(local && url.protocol === "http:")) || url.username || url.password || url.pathname !== "/" || url.search || url.hash ? null : url.origin; };
+  const P = "https://tnxujwlfatcvxzevllfr.supabase.co";
+  const WARN = [["another project's address, with a dot at the end", "https://abcdefghijklmnopqrst.supabase.co./"], ["an IP address", "https://203.0.113.7/"], ["an IPv6 address", "https://[2001:db8::7]/"],
+    ["a name with an underscore", "https://my_project.supabase.co/"], ["an ending of one letter", "https://abcdefghijklmnopqrst.supabase.c/"], ["an ending with a digit", "https://tnxujwlfatcvxzevllfr.supabase.co1"],
+    ["Cuvori's own name inside another, with a dot at the end", "https://tnxujwlfatcvxzevllfr.supabase.co.evil.example./"], ["Cuvori's own address with another port and a dot at the end", "https://tnxujwlfatcvxzevllfr.supabase.co.:8443/"]];
+  const QUIET = [["Cuvori's own address with a dot at the end (the same project)", "https://tnxujwlfatcvxzevllfr.supabase.co./", true], ["Cuvori's own address", P, false], ["Cuvori's own address, with \"/\"", P + "/", false],
+    ["no address at all (production stops on it)", "my supabase", true], ["an IP address without https:// (production stops on it)", "203.0.113.7", true]];
+  const warns = (n) => /never deploy production/.test(n) && /secret database key/.test(n);
+  for (const [what, v] of WARN) {
+    const r = load({ SITE_URL: "https://cuvori.io", SUPABASE_URL: v });
+    const n = (r.notes || []).filter(x => x.startsWith("SUPABASE_URL ")), w = n.filter(warns);
+    const prod = PROD(v), u = prod && new URL(prod), same = u && `${u.protocol}//${u.hostname.replace(/[.]$/, "")}${u.port ? ":" + u.port : ""}` === P;   // production would use Cuvori's own
+    const onPage = w.length === 1 && (r.body || "").includes(JSON.stringify(w[0]).slice(1, -1));
+    vuln(!prod || same || !works(r) || r.supabase !== P || w.length !== 1 || !onPage || w[0].length > 400 || n.some(x => x.toLowerCase().includes(v.replace(/^https:[/][/]/, "").replace(/[/]$/, "").toLowerCase())),
+      `A26 SUPABASE_URL ${what} (production's older code would use ${prod ? "it" : "NOTHING: stops"}) -> used ${r.supabase}; the admin warned never to deploy production: ${w.length === 1 ? "yes" : "NO"}${onPage ? "" : " (not on the admin page)"}; notes: ${JSON.stringify(n).slice(0, 260)} (must use Cuvori's own, and warn once, without the address)`);
+  }
+  for (const [what, v, noted] of QUIET) {
+    const r = load({ SITE_URL: "https://cuvori.io", SUPABASE_URL: v });
+    const n = (r.notes || []).filter(x => x.startsWith("SUPABASE_URL "));
+    vuln(!works(r) || r.supabase !== P || n.some(warns) || (noted ? !n.length : n.length > 0),
+      `A26 SUPABASE_URL ${what} (production's older code ${PROD(v) ? "would use " + PROD(v) : "stops"}) -> used ${r.supabase}; notes: ${JSON.stringify(n).slice(0, 220)} (must use Cuvori's own; ${noted ? "a note, but no warning that production would send the key elsewhere" : "no note"})`);
+  }
+  // the warning is about the secret database key: never in the note of another setting (SITE_URL, ALLOWED_ORIGINS)
+  for (const [name, v] of [["SITE_URL", "https://203.0.113.7/"], ["SITE_URL", "https://cuvori.io./"], ["ALLOWED_ORIGINS", "https://203.0.113.7"]]) {
+    const r = load({ SITE_URL: "https://cuvori.io", [name]: v });
+    const n = (r.notes || []).filter(x => x.startsWith(name + " "));
+    vuln(!works(r) || !n.length || n.some(warns) || (r.notes || []).some(x => x.startsWith("SUPABASE_URL")),
+      `A26 ${name} ${JSON.stringify(v)} (production's older code would use ${PROD(v)}) -> notes: ${JSON.stringify(n).slice(0, 200)} (a note, without the warning about the secret database key)`);
+  }
 }
 { // A18 (check of 23 November) an address setting written in a way production's older code can't read. Production
   // (cuvori.netlify.app) still runs the code of 13 October, which reads SITE_URL, SUPABASE_URL and ALLOWED_ORIGINS strictly and
@@ -503,4 +542,6 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
 console.log(out.join("\n"));
 const badN = out.filter(l => l.startsWith("VULNERABLE")).length;
 console.log(`\n${badN} vulnerable, ${out.filter(l => l.startsWith("safe")).length} safe`);
-process.exit(badN ? 1 : 0);
+// exitCode, not process.exit(): through a pipe (run-all.sh reads the last line) process.exit() cut what was printed at 65,536
+// characters, the last line with it, once this report grew past that (check of 28 November 2026: A26 took it to 65,905)
+process.exitCode = badN ? 1 : 0;
