@@ -79,9 +79,14 @@ function addressSetting(name, value, fallback, kind = null) {
   if (!oldReads) oldCodeNote(name, false);
   return used;
 }
+// The address production's older code (13 October) would use for a setting it reads (oldReads), with a dot at the end of
+// its name taken off (cuvori.io. is cuvori.io). Some of these are not a web address to this code (one ending in a dot, an
+// IP address, a name with "_", an ending of one letter): kind.oldUses is said for them too, unless production would use
+// Cuvori's own address (check of 28 November 2026: the note said only "not a web address", tests/attack-settings.mjs, A26).
+const oldUsed = (value) => { const u = new URL(value); return `${u.protocol}//${u.hostname.replace(/\.$/, "")}${u.port ? ":" + u.port : ""}`; };
 function readAddress(name, value, fallback, kind, oldReads) {
   const o = originOf(value);
-  if (!o) { note(`${name} is not a web address, so Cuvori uses ${fallback} instead. ${WHERE}`); return fallback; }
+  if (!o) { note(`${name} is not a web address, so Cuvori uses ${fallback} instead. ${WHERE}${oldReads && kind && kind.oldUses && !kind.ok(oldUsed(value)) ? " " + kind.oldUses : ""}`); return fallback; }
   if (kind && !kind.ok(o.origin)) { note(`${name} is not ${kind.what}, so Cuvori uses ${fallback} instead. ${WHERE}${oldReads && kind.oldUses ? " " + kind.oldUses : ""}`); return fallback; }
   // written the short way: when production's code can't read it, the note about that already says to write it in full
   if (o.corrected && oldReads) note(`${name} is not written as a full web address; Cuvori corrected it. Check it in Netlify under Project configuration → Environment variables.`);
