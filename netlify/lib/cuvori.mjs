@@ -80,13 +80,16 @@ function addressSetting(name, value, fallback, kind = null) {
   return used;
 }
 // The address production's older code (13 October) would use for a setting it reads (oldReads), with a dot at the end of
-// its name taken off (cuvori.io. is cuvori.io). Some of these are not a web address to this code (one ending in a dot, an
-// IP address, a name with "_", an ending of one letter): kind.oldUses is said for them too, unless production would use
-// Cuvori's own address (check of 28 November 2026: the note said only "not a web address", tests/attack-settings.mjs, A26).
-const oldUsed = (value) => { const u = new URL(value); return `${u.protocol}//${u.hostname.replace(/\.$/, "")}${u.port ? ":" + u.port : ""}`; };
+// its name taken off (cuvori.io. is cuvori.io); null when no name is left ("https://./", also written %2e or as a
+// full-width dot), which reaches nothing. Some of these are not a web address to this code (one ending in a dot, an IP
+// address, a name with "_", an ending of one letter): kind.oldUses is said for them too, unless production would use
+// Cuvori's own address or nothing (check of 28 November 2026: the note said only "not a web address", tests/attack-
+// settings.mjs, A26). Nothing here may fail: a name of only a dot made it fail, and every payment function with it (A26b).
+const oldUsed = (value) => { try { const u = new URL(value), host = u.hostname.replace(/\.$/, ""); return host ? `${u.protocol}//${host}${u.port ? ":" + u.port : ""}` : null; } catch { return null; } };
+const oldWarns = (value, kind) => { const used = oldUsed(value); try { return !!used && !kind.ok(used); } catch { return true; } };
 function readAddress(name, value, fallback, kind, oldReads) {
   const o = originOf(value);
-  if (!o) { note(`${name} is not a web address, so Cuvori uses ${fallback} instead. ${WHERE}${oldReads && kind && kind.oldUses && !kind.ok(oldUsed(value)) ? " " + kind.oldUses : ""}`); return fallback; }
+  if (!o) { note(`${name} is not a web address, so Cuvori uses ${fallback} instead. ${WHERE}${oldReads && kind && kind.oldUses && oldWarns(value, kind) ? " " + kind.oldUses : ""}`); return fallback; }
   if (kind && !kind.ok(o.origin)) { note(`${name} is not ${kind.what}, so Cuvori uses ${fallback} instead. ${WHERE}${oldReads && kind.oldUses ? " " + kind.oldUses : ""}`); return fallback; }
   // written the short way: when production's code can't read it, the note about that already says to write it in full
   if (o.corrected && oldReads) note(`${name} is not written as a full web address; Cuvori corrected it. Check it in Netlify under Project configuration → Environment variables.`);
