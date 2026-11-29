@@ -19,7 +19,7 @@
 // a signed-in admin is given the notes).
 // A1 the usual ways of writing an address, A2 not an address at all, A3 a key pasted into the wrong field, A4 ALLOWED_ORIGINS
 // written loosely, A5 "*" and nonsense in ALLOWED_ORIGINS, A6 SUPABASE_URL, A7 what stays as it was (normal), A8 a line
-// break or tab inside an address, A9 SITE_URL not set, A10 ALLOWED_ORIGINS can't lock the page out, A11 notes name the
+// break or tab inside an address (A8b a space or the "delete" character after its name, check of 29 November 2026), A9 SITE_URL not set, A10 ALLOWED_ORIGINS can't lock the page out, A11 notes name the
 // setting only, A12 an "@" inside an address (the part before it is a user name to a web address, so "cuvori.io@evil.com"
 // means evil.com): never read as an address. A13 a character that is not a plain letter, digit or sign (an invisible one
 // pasted along, a look-alike letter from another alphabet, a full-width dot): the address reader would quietly turn it into
@@ -182,6 +182,19 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     const used = name === "SITE_URL" ? r.site : r.supabase, want = name === "SITE_URL" ? "https://cuvori.io" : "https://tnxujwlfatcvxzevllfr.supabase.co";
     vuln(!works(r) || used !== want || !noted(r, name) || !r.notes.some(n => n.includes("is not a web address")),
       `A8 ${name} with a line break or tab inside (${JSON.stringify(v)}) -> ${r.error || used}; note: ${r.notes ? JSON.stringify(r.notes).slice(0, 110) : "none"} (must use ${want} and say ${name} is not a web address, never a glued-together address)`);
+  }
+}
+{ // A8b (check of 29 November 2026) a space or the "delete" character after an address's name: not one address either. The
+  // address reader would keep the name and drop the rest, so two addresses pasted with a space between them quietly became
+  // the first; the rule against anything but plain letters, digits and signs refuses them, and with that rule weakened to let
+  // a space or "delete" through no check here noticed.
+  const OWN = ["https://cuvori.io", "https://www.cuvori.io"];
+  for (const [name, v, what] of [["SITE_URL", "https://www.cuvori.io/ x", "a space after the name"], ["SITE_URL", "https://www.cuvori.io/\x7f", "the delete character after the name"],
+    ["ALLOWED_ORIGINS", "https://main--cuvori.netlify.app/ https://evil.example", "two addresses with a space between them"], ["ALLOWED_ORIGINS", "https://main--cuvori.netlify.app/\x7fhttps://evil.example", "two addresses with the delete character between them"]]) {
+    const r = load({ SITE_URL: "https://cuvori.io", [name]: v });
+    const ok = name === "SITE_URL" ? r.site === "https://cuvori.io" && (r.notes || []).some(n => n.startsWith("SITE_URL is not a web address"))
+      : JSON.stringify(r.origins) === JSON.stringify(OWN) && (r.notes || []).some(n => n.startsWith("ALLOWED_ORIGINS has 1 entry that is not one web address"));
+    vuln(!works(r) || !ok, `A8b ${name}: ${what} -> ${name === "SITE_URL" ? "SITE_URL " + r.site : "allowed " + JSON.stringify(r.origins)}; note: ${r.notes ? JSON.stringify(r.notes.filter(n => n.startsWith(name)).map(n => n.slice(0, 60))) : "none"} (must be ${name === "SITE_URL" ? "Cuvori's own address, https://cuvori.io, with the note that it is not a web address" : "only Cuvori's own two, with the note that 1 entry is not one web address"})`);
   }
 }
 { // A9 SITE_URL not set: Netlify's own address is used as before, and the admin page says so
