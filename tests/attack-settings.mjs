@@ -387,9 +387,11 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     vuln(!works(r) || ms > 2000 || !check(r) || repeated, `A24 ${label} -> ${r.error ? "stops: " + r.error : "loads"} in ${ms} ms (with the status and webhook answers); SITE_URL ${r.site}; ${Array.isArray(r.origins) ? r.origins.length : 0} allowed; notes ${r.notes ? JSON.stringify(r.notes.map(n => n.slice(0, 50))) : "none"} (must start well within 2 s, as with a normal setting, and read it as shown)`);
   }
   // A24b the step that was made faster still says "corrected" exactly when the address was changed: a "/" at the end, or
-  // capital letters, change nothing; a port that is the address's own (:443) does. (No check here noticed when that step broke.)
+  // capital letters, change nothing; a port that is the address's own (:443) does, and so does a "\\" at the end, which the
+  // address reader takes for a "/" (check of 28 November 2026: taking "\\" off with the "/" went unnoticed). (No check here
+  // noticed when that step broke.)
   const FIX = (name) => (n) => n.startsWith(name + " ") && /not written as a full web address; Cuvori corrected it/.test(n);
-  for (const [name, v, said] of [["SITE_URL", "https://cuvori.io/", false], ["SITE_URL", "HTTPS://WWW.CUVORI.IO/", false], ["SITE_URL", "https://cuvori.io:443", true],
+  for (const [name, v, said] of [["SITE_URL", "https://cuvori.io/", false], ["SITE_URL", "HTTPS://WWW.CUVORI.IO/", false], ["SITE_URL", "https://cuvori.io:443", true], ["SITE_URL", "https://cuvori.io\\", true],
     ["SUPABASE_URL", "https://tnxujwlfatcvxzevllfr.supabase.co/", false], ["ALLOWED_ORIGINS", "https://main--cuvori.netlify.app/", false], ["ALLOWED_ORIGINS", "https://main--cuvori.netlify.app:443/", true]]) {
     const r = load({ SITE_URL: "https://cuvori.io", [name]: v });
     const got = (r.notes || []).some(n => FIX(name)(n) || (name === "ALLOWED_ORIGINS" && /^ALLOWED_ORIGINS has 1 entry not written as a full web address/.test(n)));
@@ -481,9 +483,19 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
         res.push({ url: m.SUPABASE_URL, warn: m.SETTINGS_NOTES.some(n => n.startsWith("SUPABASE_URL") && /never deploy production/.test(n)) }); }
       catch (e) { res.push({ error: String(e && e.message).slice(0, 60) }); }
     }
+    console.log("MEMORY " + Math.round(process.memoryUsage().rss / 1048576));
     console.log("RESULT " + JSON.stringify(res));`;
-  const sw = spawnSync(process.execPath, ["--input-type=module", "-e", SWEEP], { env: { PATH: process.env.PATH, HOME: process.env.HOME, T_ROOT: root, T_CASES: JSON.stringify(ways) }, encoding: "utf8", timeout: 300000, maxBuffer: 64 << 20 });
-  const res = JSON.parse(((sw.stdout || "").split("\n").find(l => l.startsWith("RESULT ")) || "RESULT []").slice(7));
+  // 200 to a child process: each load keeps its own copy of the payment code, and one process for all 1,632 held about 1.7 GB;
+  // with four test runs at once one was stopped for want of memory and reported every way as stopping (check of 28 November
+  // 2026); 400 held up to 800 MB on Node 24. A batch that gives no answer counts as stopping; MB is the most memory a batch held.
+  const res = []; let MB = 0;
+  for (let c = 0; c < ways.length; c += 200) {
+    const sw = spawnSync(process.execPath, ["--input-type=module", "-e", SWEEP], { env: { PATH: process.env.PATH, HOME: process.env.HOME, T_ROOT: root, T_CASES: JSON.stringify(ways.slice(c, c + 200)) }, encoding: "utf8", timeout: 300000, maxBuffer: 64 << 20 });
+    const got = JSON.parse(((sw.stdout || "").split("\n").find(l => l.startsWith("RESULT ")) || "RESULT []").slice(7));
+    MB = Math.max(MB, +(((sw.stdout || "").match(/^MEMORY (\d+)$/m) || [])[1] || 0));
+    for (let k = c; k < Math.min(c + 200, ways.length); k++) res.push(got[k - c] || null);
+  }
+  const loaded = res.filter(Boolean).length;
   const LOCAL = ["localhost", "127.0.0.1", "[::1]"];
   // what production would do: use another address with a name (warn), or Cuvori's own, a test one on a computer, one with no
   // name left once the dot at its end is taken off ("https://./": it reaches nothing), or stop (no warning)
@@ -492,8 +504,8 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
   const stops = ways.filter((v, i) => !res[i] || res[i].error);
   const other = ways.filter((v, i) => res[i] && !res[i].error && res[i].url !== P && !LOCAL.includes(new URL(res[i].url).hostname));
   const told = ways.filter((v, i) => res[i] && !res[i].error && res[i].warn !== wantWarn(v));
-  vuln(res.length !== ways.length || stops.length || other.length || told.length,
-    `A26b ${ways.length} ways of writing SUPABASE_URL, each loaded on its own -> loaded ${res.length}; the payment code stops: ${stops.length}${stops.length ? " " + JSON.stringify(stops.slice(0, 4)) : ""}; another address used: ${other.length}; warned wrongly about production: ${told.length}${told.length ? " " + JSON.stringify(told.slice(0, 3)) : ""} (production would use another address in ${ways.filter(wantWarn).length}; must be: every one starts, none uses another address, none warned wrongly)`);
+  vuln(loaded !== ways.length || stops.length || other.length || told.length || MB > 800,
+    `A26b ${ways.length} ways of writing SUPABASE_URL, each loaded on its own (200 to a process; the most memory one held: ${MB} MB, must be at most 800) -> loaded ${loaded}; the payment code stops: ${stops.length}${stops.length ? " " + JSON.stringify(stops.slice(0, 4)) : ""}; another address used: ${other.length}; warned wrongly about production: ${told.length}${told.length ? " " + JSON.stringify(told.slice(0, 3)) : ""} (production would use another address in ${ways.filter(wantWarn).length}; must be: every one starts, none uses another address, none warned wrongly)`);
 }
 { // A18 (check of 23 November) an address setting written in a way production's older code can't read. Production
   // (cuvori.netlify.app) still runs the code of 13 October, which reads SITE_URL, SUPABASE_URL and ALLOWED_ORIGINS strictly and
