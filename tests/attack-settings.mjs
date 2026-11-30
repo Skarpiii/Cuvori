@@ -65,6 +65,7 @@
 // Check of 23 November: A18 an address setting written in a way production's older code (13 October) can't read — semicolons
 // between the addresses in ALLOWED_ORIGINS, two slashes at the end, a list with no address in it — stopped every payment
 // function there at its next deploy while this code said nothing; now the admin page says so, naming only the setting.
+// Check of 30 November 2026: A18 also with a password and no user name, and with "#…" after the address.
 // Run: node tests/attack-settings.mjs
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -539,8 +540,12 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
   const prodNotes = (notes, name) => (notes || []).filter(n => n.startsWith(name + " is written in a way production's older code"));
   const P = "https://tnxujwlfatcvxzevllfr.supabase.co", OWN = ["https://cuvori.io", "https://www.cuvori.io"], MAIN = [...OWN, "https://main--cuvori.netlify.app"];
   const texts = {};
-  // a: production stops on these; this code must load, read them as before, and tell the admin, once, naming the setting only
+  // a: production stops on these; this code must load, read them as before, and tell the admin, once, naming the setting only.
+  // A password with no user name (":secret@"), and "#…" after the address, too (check of 30 November 2026): with production's
+  // rule copied here without its password or "#" part, no check noticed the note going missing.
   for (const [name, v, want] of [
+    ["SITE_URL", "https://:secret@cuvori.io/", "https://cuvori.io"], ["SUPABASE_URL", "https://:secret@tnxujwlfatcvxzevllfr.supabase.co/", P],
+    ["SITE_URL", "https://cuvori.io/#top", "https://cuvori.io"], ["ALLOWED_ORIGINS", "https://main--cuvori.netlify.app/#top", MAIN],
     ["ALLOWED_ORIGINS", "https://cuvori.io;https://main--cuvori.netlify.app", MAIN], ["ALLOWED_ORIGINS", "https://cuvori.io; https://main--cuvori.netlify.app", MAIN],
     ["ALLOWED_ORIGINS", "https://main--cuvori.netlify.app//", MAIN], ["ALLOWED_ORIGINS", ",", OWN], ["ALLOWED_ORIGINS", ";;", OWN],
     ["SITE_URL", "https://cuvori.io//", "https://cuvori.io"], ["SITE_URL", "HTTPS://WWW.CUVORI.IO///", "https://www.cuvori.io"], ["SUPABASE_URL", P + "//", P],
