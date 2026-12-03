@@ -27,7 +27,7 @@ export default safe(async (req) => {
 
   if (c.has_milestones) return refuse(409, "This order is released milestone by milestone", "by_milestone");
   // A refund made in the Stripe dashboard that the Order does not count yet (its notice did not get through) is counted first,
-  // as when its notice comes: the Order goes into a dispute, and there is nothing to release (check of 15 November: the
+  // as when its notice comes: the Order goes into a dispute, and there is nothing to release (check of 13 November 2026: the
   // freelancer was paid money the client already had back)
   if (["funded", "delivered"].includes(c.status)) { const was = c.status; c = await outsideRefundsCounted(c); if (c.status !== was) return refuse(409, "Nothing to release right now", "nothing_to_release"); }
   const resume = c.status === "releasing" && c.resolution === "release";               // resume an interrupted release

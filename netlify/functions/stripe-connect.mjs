@@ -12,7 +12,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 // Makes the freelancer's Stripe account under a retry key kept in the database (moneyPost), the way a payment page is made
 // (stripe-checkout.mjs). The key's name says the account it replaces and the exact request, so a retry after Stripe's answer
 // was lost gets the same account back, never a second one. After a definite answer from Stripe (an error, a 500 included)
-// the key goes, so the next click is a fresh try. Before (check of 25 November) the key was the same text on every click:
+// the key goes, so the next click is a fresh try. Before (check of 16 November 2026) the key was the same text on every click:
 // Stripe keeps the first answer for a key, errors and 500s included, and hands it back for at least 24 hours, so one error
 // from Stripe made "Set up payouts with Stripe" fail on every click for a day, also once Stripe was fine again.
 // - Two clicks at the same moment: Stripe is still making the first click's account and tells the second to wait. The second
