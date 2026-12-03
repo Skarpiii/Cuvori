@@ -1,4 +1,4 @@
-// Check of 18 November (pricing-v2): the settings of money held apart at Stripe, as the owner sees them.
+// Check of 14 November 2026 (pricing-v2): the settings of money held apart at Stripe, as the owner sees them.
 // P1 STRIPE_PREVIEW_VERSION was the one setting of money held apart where capital letters mattered: "2026-12-01.Preview"
 //    left Stripe's newer preview version unused without a word, while "ON" and "Capture" count. Now its capital letters
 //    make no difference either.

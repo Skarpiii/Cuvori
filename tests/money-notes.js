@@ -1,4 +1,4 @@
-// Check of 2 December: what the Order screen says about the money, in the person's words.
+// Check of 20 November 2026: what the Order screen says about the money, in the person's words.
 // - A note on an Order whose payout stopped (the freelancer's Stripe account not ready, banned, Stripe refused, …) read
 //   "The payment provider is still settling the card payment … nothing to do" for every note: the freelancer whose Stripe
 //   setup was not finished was never told, and an Order whose automatic payout waited for it kept promising the payout
@@ -6,8 +6,8 @@
 //   that it waits for the freelancer, any other note that Cuvori has to check it, and only settling says settling.
 // - Payout timing: a new Stripe account's first payout takes 7–14 days, in some countries up to 30 (Stripe's help pages),
 //   not "up to 7". A chargeback can take 2–3 months, not "a few weeks". No text promises that Cuvori answers the bank: no
-//   code does (the owner's choice of 2 December: say only what happens by itself).
-// - money-i18n.js was an old copy of these texts the page never loaded (the copy reviewed on 2 December): only index.html
+//   code does (the owner's choice of 20 November 2026: say only what happens by itself).
+// - money-i18n.js was an old copy of these texts the page never loaded (the copy reviewed on 20 November 2026): only index.html
 //   has them now.
 // Run: node tests/money-notes.js   (TARGET=<folder> checks another copy)
 const { chromium } = require('playwright'); const fs=require('fs'), path=require('path');

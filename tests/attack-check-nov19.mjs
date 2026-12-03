@@ -1,4 +1,4 @@
-// Check of 19 November (both branches): what the checks of 18 November found no test for. The code was right; nothing
+// Check of 14 November 2026 (both branches): what the checks of 14 November 2026 found no test for. The code was right; nothing
 // would have noticed had it broken.
 // N1/N2 the page on cuvori.io calls the payment functions on another address (main--cuvori.netlify.app), so the browser
 //    lets it read an answer only when the answer names cuvori.io (Access-Control-Allow-Origin). A refusal thrown inside a

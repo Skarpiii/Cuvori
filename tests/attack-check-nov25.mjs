@@ -1,5 +1,6 @@
 // Check of 25 November 2026 (the calendar date: the labels of some earlier checks, "26 November" to "14 December", ran
-// ahead of the calendar). The hourly job (netlify/functions/stripe-auto-release.mjs) and an Order handed in whose price
+// ahead of the calendar; they did from "14 November" on, and on 3 December 2026 each was given the day its check was done:
+// the table is in CLAUDE.md). The hourly job (netlify/functions/stripe-auto-release.mjs) and an Order handed in whose price
 // increase both sides accepted is not paid in yet. Such an Order is not paid out automatically (closing it would drop the
 // increase for good), but it waited in silence: no note for the admin, and the Order kept its payout date, gone by. Since
 // v56 an Order handed in whose price goes up is back to being worked on, so this is an Order from before v56 (on the live

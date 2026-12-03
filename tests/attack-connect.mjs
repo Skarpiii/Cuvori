@@ -14,7 +14,7 @@
 // K5–K6: the database's "ready" mark (the page's Fund button) follows every check, under the one rule all four places use;
 // two overlapping checks of the same Order never wipe out or replace what the other just found.
 // K7: a broken answer from the database (not JSON, cut off, a row without its yes/no) stops a payment, never passes for "not banned".
-// C10 (check of 25 November): one error answer from Stripe while a freelancer's Stripe account is made no longer makes
+// C10 (check of 16 November 2026): one error answer from Stripe while a freelancer's Stripe account is made no longer makes
 // "Set up payouts with Stripe" fail on every click for a day; a lost answer, and two clicks at once, still make one account.
 // The test-mode part runs here; the file then runs itself again with live keys for the live-mode part.
 import { execFileSync } from "node:child_process";
@@ -92,7 +92,7 @@ if (!LIVE) {
     const p = await connect("POST");
     reset();
     const made = row().stripe_account_id, keys = [...STRIPE.idem.keys()].filter(k => k.startsWith("acct3_"));
-    // (a key named after the account it replaces: that name, or that name followed by the request's own part, check of 25 November)
+    // (a key named after the account it replaces: that name, or that name followed by the request's own part, check of 16 November 2026)
     const named = (list, name) => list.some(k => k === name || k.startsWith(name + ":"));
     vuln(p.status !== 200 || !made || made === ORIGINAL || !named(keys, `acct3_test_${users.ed.id}_${ORIGINAL}`),
       `C5 then "Set up payouts with Stripe" -> ${p.status}; new account ${made} (not the old one), retry key names the replaced account: ${named(keys, `acct3_test_${users.ed.id}_${ORIGINAL}`)}`);
@@ -151,7 +151,7 @@ if (!LIVE) {
     vuln(ok.status !== 200, `C9 back to test mode, Fund works again -> ${ok.status} ${ok.json && ok.json.error || ""}`);
   }
 
-  // ---------- C10: one error answer from Stripe while the account is made, then Stripe is fine (check of 25 November) ----------
+  // ---------- C10: one error answer from Stripe while the account is made, then Stripe is fine (check of 16 November 2026) ----------
   // Stripe keeps the first answer it gave for a retry key, errors and 500s included, and hands it back for that key for at
   // least 24 hours (docs.stripe.com/api/idempotent_requests). The key was the same text on every click, so one such answer
   // made "Set up payouts with Stripe" fail on every click for a day, also once Stripe was fine again. Now the next click is a

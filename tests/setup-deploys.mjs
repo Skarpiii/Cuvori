@@ -2,8 +2,8 @@
 // functions only get a new value when they are built again, and the page and Stripe's payment notices run on `main`, a
 // branch deploy. So every such step must point to the one how-to that rebuilds `main` (Part 3, item 8), and that how-to
 // must name Netlify's buttons exactly. "Trigger deploy" builds the production branch only. The deploy rule
-// (tools/netlify-skip-build.sh) builds every upload since the check of 19 November (a skip had left the webhook fix of
-// 18 November unbuilt), so item 7 says so and says how to see that an upload was built. The hourly job runs on production, which keeps the keys
+// (tools/netlify-skip-build.sh) builds every upload since the check of 14 November 2026 (a skip had left the webhook fix of
+// 14 November 2026 unbuilt), so item 7 says so and says how to see that an upload was built. The hourly job runs on production, which keeps the keys
 // it was built with: going live and moving to another Stripe account must update production too (section 4).
 // Run: node tests/setup-deploys.mjs
 import fs from "node:fs";
@@ -34,7 +34,7 @@ const h = howto || "";
 for (const label of ["**Deploys**", "**Search by branch name or deploy ID**", "**Branch Deploy: main@", "**Options**", "**Retry without cache with latest branch commit**", "**Completed**", "**Canceled**", "**Branch deploys**", "**Production**", "**Published**"])
   check(h.includes(label), `the how-to names ${label.replace(/\*/g, "")}`);
 check(/\*\*Trigger deploy\*\*[^.]*production/.test(h), "the how-to says Trigger deploy builds production only");
-check(!/Retry with latest branch commit\*\*[^.]*cancel/i.test(h), "the how-to no longer says a plain retry is cancelled (every upload is built since the check of 19 November)");
+check(!/Retry with latest branch commit\*\*[^.]*cancel/i.test(h), "the how-to no longer says a plain retry is cancelled (every upload is built since the check of 14 November 2026)");
 check(/\*\*Publish deploy\*\*/.test(h), "the how-to names the Publish deploy button next to Options");
 check(new RegExp(`main--cuvori\\.netlify\\.app/\\.netlify/functions/stripe-status`).test(h), "the how-to says how to check the result (stripe-status on the main address)");
 
@@ -56,7 +56,7 @@ const built = commit("netlify/lib/cuvori.mjs");                        // the la
 const notes = commit("SETUP.md");                                       // since then only a note was uploaded
 const rule = (base, head) => spawnSync("bash", [path.join(root, "tools/netlify-skip-build.sh")], { cwd: T, env: { ...process.env, CONTEXT: "branch-deploy", CACHED_COMMIT_REF: base, COMMIT_REF: head } }).status;
 check(rule(built, notes) === 1, "a retry after a notes-only upload builds (every upload is built)");
-const fix = commit("netlify/functions/stripe-webhook.mjs"), tests = commit("tests/run-all.sh");   // 18 November: the fix overtaken by a test-only upload
+const fix = commit("netlify/functions/stripe-webhook.mjs"), tests = commit("tests/run-all.sh");   // 14 November 2026: the fix overtaken by a test-only upload
 check(rule(fix, tests) === 1, "a test-only upload after a payment-code upload Netlify skipped (it counts it as built) builds");
 check(rule(notes, notes) === 1, "a retry without cache (Netlify then gives the same commit twice) always builds");
 fs.rmSync(T, { recursive: true, force: true });
@@ -119,7 +119,7 @@ check(/in full[^.]*until production|until production[^.]*in full/.test(vars), "P
 // Part 13: the rows the floor leaves alone are named rightly (the payout-fee row is quoted, as its own line)
 check(!/Rows the checkout never quotes with/.test(text) && /never decide the card fee/.test(text), "Part 13: the rows the card-fee floor leaves alone are described rightly");
 
-// Production kept back (check of 25 November): its 13 October hourly job clears an Order's whole note when it pays an Order
+// Production kept back (check of 16 November 2026): its 13 October hourly job clears an Order's whole note when it pays an Order
 // or a part out automatically, not only when it finishes a step that had stopped; it lets go (or sends back) a price
 // increase paid just before such a payout and not recorded yet, as that code doesn't know the payout-fee line; and it does
 // not wait for the bank's inquiry, a note pricing-v2's own hourly run waits for. SETUP.md says all of it where it says what
@@ -133,7 +133,7 @@ check(/or pays an Order or a part of it out automatically, it clears the Order's
 const goLive = steps.find(p => /^5\.\s+Then put the page of this update live/.test(p));
 check(!goLive || /until production has (it|this code)[^.]*(note|notes)[^.]*Part 3, item 7/i.test(goLive), "Part 20, step 5: pricing-v2's protections kept in an Order's note don't stop production's older hourly job until production has the code");
 
-// netlify.toml (check of 14 December): no redirect rule from a /.netlify address. Netlify refuses one on every build
+// netlify.toml (check of 24 November 2026): no redirect rule from a /.netlify address. Netlify refuses one on every build
 // ("path" field must not start with "/.netlify") and ignores it: the rule that stood there from 17 September, to keep the
 // payment functions away from the page's catch-all rule, protected nothing and put a warning in every deploy log. The
 // function calls reach the functions without it (on cuvori.io stripe-status answered, and Admin panel → Payment costs said

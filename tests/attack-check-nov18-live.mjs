@@ -1,4 +1,4 @@
-// Check of 18 November, the live site's code (main) and the update waiting on pricing-v2: the two webhook secrets.
+// Check of 14 November 2026, the live site's code (main) and the update waiting on pricing-v2: the two webhook secrets.
 // Stripe signs the notices about Cuvori's own account (payments, chargebacks, refunds) with the secret of the "Your
 // account" destination, and the notices about the freelancers' own Stripe accounts with the secret of the "Connected
 // accounts" destination. With the two swapped in Netlify (STRIPE_WEBHOOK_SECRET holding the second one,
@@ -6,7 +6,7 @@
 // Stripe showed it as delivered and never sent it again, so a chargeback or a refund made in the Stripe dashboard never
 // reached its Order, and the hourly run paid the freelancer money the bank or the client had already taken back. Now such a
 // notice is refused, naming the two settings, and recorded when Stripe sends it again once they are put right; it is never
-// acted on while only the second secret fits it. (pricing-v2 has had this since the check of 17 November, which also covers
+// acted on while only the second secret fits it. (pricing-v2 has had this since the check of 13 November 2026, which also covers
 // the new prices and refunds that fail at Stripe: tests/attack-check-nov17.mjs. This one uses only what main has too.)
 // L1 a payment, L2 a chargeback, L3 a refund made in the Stripe dashboard: refused while swapped, recorded when sent again,
 // and the hourly run never pays the freelancer money already taken back. L4-L9: what already worked keeps working.

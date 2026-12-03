@@ -1,4 +1,4 @@
-// Check of 17 November: the settings read at the top of netlify/lib/cuvori.mjs.
+// Check of 13 November 2026: the settings read at the top of netlify/lib/cuvori.mjs.
 // W  the two webhook secrets. Stripe signs the notices about Cuvori's own account (payments, chargebacks, refunds) with the
 //    secret of the "Your account" destination, and the notices about the freelancers' own Stripe accounts with the secret of
 //    the "Connected accounts" destination. With the two swapped in Netlify (STRIPE_WEBHOOK_SECRET holding the second one,

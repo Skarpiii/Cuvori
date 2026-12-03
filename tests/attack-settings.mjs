@@ -13,7 +13,7 @@
 // the admin page says so, since Stripe then sends clients back to Netlify's own address, which may show an older page.
 // ALLOWED_ORIGINS is split only at commas and semicolons, and the page's own addresses (SITE_URL, cuvori.io,
 // www.cuvori.io) are always allowed, so no setting can lock the page out of its payment functions. SUPABASE_URL takes only a
-// Supabase project address: since the check of 4 December only Cuvori's own (or a local one for testing), as anything else would
+// Supabase project address: since the check of 21 November 2026 only Cuvori's own (or a local one for testing), as anything else would
 // receive the secret database key.
 // The notes name the setting, never the address read from it (stripe-status can be asked by anyone; since 1 November only
 // a signed-in admin is given the notes).
@@ -25,32 +25,32 @@
 // pasted along, a look-alike letter from another alphabet, a full-width dot): the address reader would quietly turn it into
 // another website (cuvori.io + an invisible space + evil.com is cuvori.ioevil.com; a Cyrillic "о" in cuvori.io is a domain
 // anyone can register), so it counts as not an address. A14 SITE_URL that leads somewhere other than cuvori.io (a typo, a
-// password-like value, another website, cuvori.io with another port): since the check of 3 December it is not used, Cuvori's
+// password-like value, another website, cuvori.io with another port): since the check of 20 November 2026 it is not used, Cuvori's
 // own address is, and the admin page says so without repeating it (it was used: a typo such as cuvori.co sent a client who had
 // just paid to whoever owns that address, and a password with a dot in it went to Stripe and into every client's address bar). A15 the notes go only to a signed-in admin; A15b not
-// to someone signed in who is not an admin, nor to an admin who is banned (check of 1 December).
-// Check of 22 November: A16 a webhook signing secret that can't be one (quotes around it, a line break, space or invisible
+// to someone signed in who is not an admin, nor to an admin who is banned (check of 20 November 2026).
+// Check of 15 November 2026: A16 a webhook signing secret that can't be one (quotes around it, a line break, space or invisible
 // character inside, another key pasted in its place): every notice from Stripe would be refused and nothing would say why;
 // now the admin page names the setting, never the secret. A17 SITE_URL a test address on a computer (localhost), where Stripe
 // would send clients after paying to a page that only opens there: used, for testing, and the admin page says so, never which
-// address (cuvori.io with a port number was used too; since the check of 3 December it is A14). A19 (check of 3 December) the
+// address (cuvori.io with a port number was used too; since the check of 20 November 2026 it is A14). A19 (check of 20 November 2026) the
 // addresses Stripe sends people back to come from SITE_URL only.
-// Check of 4 December: A20 a %-code in the address itself (cuv%D0%BEri.io, a Russian "о" written as %-codes): the address
+// Check of 21 November 2026: A20 a %-code in the address itself (cuv%D0%BEri.io, a Russian "о" written as %-codes): the address
 // reader decodes it, so it became the look-alike website the rule against such letters keeps out; now it is not an address.
 // A21 SUPABASE_URL only Cuvori's own project address (or a test address on a computer): any ….supabase.co address was taken,
 // so a typo in the project code, or another project's address, would have received the secret database key.
-// Check of 5 December: A22 SUPABASE_URL a test address on a computer: used, for testing, but on Netlify every payment function
+// Check of 21 November 2026: A22 SUPABASE_URL a test address on a computer: used, for testing, but on Netlify every payment function
 // then fails to reach the database, and nothing said why; now the admin page says so (as for SITE_URL), never which address.
-// Check of 10 December: A23 the address reader's first steps (an "@", slashes before the address, https written without its
+// Check of 22 November 2026: A23 the address reader's first steps (an "@", slashes before the address, https written without its
 // colon, another kind of address, HTTP in capitals), checked where falling back to Cuvori's own address can't hide a mistake:
 // with three of those steps broken, every other check here still passed, as A1's answers are the fallback's too.
-// Check of 11 December: A24 a very long setting (a pasted file, a long run of slashes): the step that works out whether an
+// Check of 22 November 2026: A24 a very long setting (a pasted file, a long run of slashes): the step that works out whether an
 // address was "corrected" took time growing with the square of a run of slashes (120,000 slashes: 5 s before the payment
 // functions could answer; a million: over 5 minutes). Now an address setting longer than 2,000 characters is not an address,
-// and that step takes one pass. Check of 12 December: Netlify's documentation allows a setting at most 5,000 characters (the
+// and that step takes one pass. Check of 22 November 2026: Netlify's documentation allows a setting at most 5,000 characters (the
 // change of June 2026 removed only the limit on all of them together), where that step took about 0.02 s, so it never slowed
 // a start by seconds. A24c the code and SETUP.md say so: they said Netlify keeps settings of any size.
-// Check of 13 December: A25 the rule for a host name (HOST_OK) at each of its limits, through ALLOWED_ORIGINS, where it alone
+// Check of 23 November 2026: A25 the rule for a host name (HOST_OK) at each of its limits, through ALLOWED_ORIGINS, where it alone
 // decides whether an entry becomes an allowed website. It could be broken in any one of 10 ways (no 253 limit, parts of 64,
 // any sign in a part, no rule for the ending, a one-letter ending, digits in the ending, a name of one part, "_", "-" at the
 // edge of a part, an empty part) and every check here still passed; only switching it off was noticed.
@@ -61,8 +61,9 @@
 // A26b 1,632 ways of writing SUPABASE_URL, each loaded on its own: that warning stopped every payment function at startup
 // for 108 of them, an address whose name is only a dot ("https://./", also written %2e or as a full-width dot), which had
 // only given a note before. Every one must start, use Cuvori's own address (or a test one on a computer), and warn exactly
-// when production would use another address with a name.
-// Check of 23 November: A18 an address setting written in a way production's older code (13 October) can't read — semicolons
+// when production would use another address with a name, never one with an empty part ("https://..", which reaches nothing:
+// check of 3 December 2026, tests/attack-check-dec3.mjs, D1).
+// Check of 15 November 2026: A18 an address setting written in a way production's older code (13 October) can't read — semicolons
 // between the addresses in ALLOWED_ORIGINS, two slashes at the end, a list with no address in it — stopped every payment
 // function there at its next deploy while this code said nothing; now the admin page says so, naming only the setting.
 // Check of 30 November 2026: A18 also with a password and no user name, and with "#…" after the address.
@@ -81,7 +82,7 @@ const vuln = (cond, m) => out.push((cond ? "VULNERABLE " : "safe       ") + m);
 const CHILD = `
   const root = process.env.T_ROOT, out = {};
   try {
-    // who each sign-in is: an admin, a client (not an admin), an admin who is banned (check of 1 December)
+    // who each sign-in is: an admin, a client (not an admin), an admin who is banned (check of 20 November 2026)
     const ADMIN = "00000000-0000-4000-8000-0000000000ad", WHO = { admin_token: { is_admin: true, banned: false }, client_token: { is_admin: false, banned: false }, banned_admin_token: { is_admin: true, banned: true } };
     let token = null;
     globalThis.fetch = async (u, init = {}) => { const p = new URL(String(u)).pathname, ok = (d) => new Response(JSON.stringify(d), { status: 200, headers: { "content-type": "application/json" } });
@@ -239,7 +240,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
       `A13 ${name} = ${JSON.stringify(v)} -> ${said(r)}${name === "SUPABASE_URL" ? ", database " + r.supabase : ""}; note: ${r.notes ? JSON.stringify(r.notes).slice(0, 110) : "none"} (must count as not a web address: ${name === "ALLOWED_ORIGINS" ? "left out" : "Cuvori's own address used"}, with a note)`);
   }
 }
-{ // A14 SITE_URL leads to a website other than cuvori.io, or to cuvori.io with another port: not used (check of 3 December),
+{ // A14 SITE_URL leads to a website other than cuvori.io, or to cuvori.io with another port: not used (check of 20 November 2026),
   // Cuvori's own address is, and the admin page says so without repeating what was typed
   const OTHER = /is not Cuvori's own address/, INSTEAD = /uses https:\/\/cuvori\.io instead/;
   for (const v of ["cuvori.co", "cuvory.io", "MySECRETdoNotShow0.Secret", "Summer.Garden", "https://egidijus.github.io/cuvori/", "https://xn--cuvri-lye.io", "https:\\\\evil.example",
@@ -265,7 +266,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
   vuln(!works(r) || !noted(r, "SITE_URL") || told(r.clientBody) || told(r.bannedBody),
     `A15b the same, asked with a sign-in -> a client (not an admin) is told: ${told(r.clientBody) ? "YES" : "no"}; a banned admin is told: ${told(r.bannedBody) ? "YES" : "no"}; the admin: ${noted(r, "SITE_URL") ? "yes" : "no"} (must be the admin only)`);
 }
-{ // A16 (check of 22 November) a webhook signing secret that can't be one: every notice from Stripe would be refused, and
+{ // A16 (check of 15 November 2026) a webhook signing secret that can't be one: every notice from Stripe would be refused, and
   // nothing would say why. The admin page names the setting; the secret is never shown or written to the log; payments stay on.
   const GOOD = "whsec_" + "Ab1".repeat(11), CLI = "whsec_" + "0123456789abcdef".repeat(4), SIGNS = "whsec_Ab1+Cd2/Ef3_Gh4-Ij5=";
   const WH = /STRIPE_(CONNECT_)?WEBHOOK_SECRET/;
@@ -291,8 +292,8 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
       `A16 ${name} ${label} -> the admin is told which setting: ${named ? "yes" : "no"}${wrongOne ? " (and the other one too)" : ""}; the secret shown or logged: ${leaked ? "YES" : "no"}; payments on: ${on ? "yes" : "no"} (must name it, never show it)`);
   }
 }
-{ // A17 (check of 22 November) SITE_URL a test address on a computer: Stripe would send clients there after paying, to a page
-  // that only opens there. Used, for testing, and the admin page says so (cuvori.io with a port number: A14 since 3 December).
+{ // A17 (check of 15 November 2026) SITE_URL a test address on a computer: Stripe would send clients there after paying, to a page
+  // that only opens there. Used, for testing, and the admin page says so (cuvori.io with a port number: A14 since 20 November 2026).
   const SAYS = /is not Cuvori's own address|a website other than cuvori\.io/;
   for (const [v, site] of [["http://localhost:8888", "http://localhost:8888"], ["localhost:8888", "http://localhost:8888"], ["http://127.0.0.1:8888", "http://127.0.0.1:8888"],
                            ["http://[::1]:8888", "http://[::1]:8888"]]) {
@@ -306,7 +307,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     vuln(r.error || (r.notes || []).some(n => SAYS.test(n)), `A17b SITE_URL = ${JSON.stringify(v)} -> ${r.error || r.site}; notes ${JSON.stringify(r.notes)} (normal: no such note)`);
   }
 }
-{ // A19 (check of 3 December) the addresses Stripe sends people back to (after paying, after setting up payouts) come from
+{ // A19 (check of 20 November 2026) the addresses Stripe sends people back to (after paying, after setting up payouts) come from
   // SITE_URL only, so no other setting or address can send a client who has just paid to another website
   const fs = await import("node:fs");
   const found = [];
@@ -319,7 +320,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
   vuln(names !== "stripe-checkout cancel_url, stripe-checkout success_url, stripe-connect refresh_url, stripe-connect return_url" || bad.length,
     `A19 the addresses Stripe sends people back to: ${names}; not built from SITE_URL: ${bad.length ? bad.map(b => b.join(" ")).join("; ") : "none"} (must be these four, each starting with SITE_URL)`);
 }
-{ // A20 (check of 4 December) a %-code in the address itself: the address reader decodes it, so a look-alike letter written
+{ // A20 (check of 21 November 2026) a %-code in the address itself: the address reader decodes it, so a look-alike letter written
   // that way became another website, and a sign became part of the name. Not an address, like the letter itself; nothing typed
   // is repeated. After the address (a folder) it is dropped as before.
   const P = "https://tnxujwlfatcvxzevllfr.supabase.co", OWN = ["https://cuvori.io", "https://www.cuvori.io"];
@@ -340,7 +341,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     vuln(!works(r) || JSON.stringify(read) !== JSON.stringify(want) || (r.notes || []).some(NOT(name)), `A20b ${name} = ${JSON.stringify(v)} (a %-code after the address) -> ${JSON.stringify(read)}; notes ${JSON.stringify(r.notes)} (normal: read as ${JSON.stringify(want)}, no "not a web address" note)`);
   }
 }
-{ // A21 (check of 4 December) SUPABASE_URL only Cuvori's own project address, or a test address on a computer: every call to
+{ // A21 (check of 21 November 2026) SUPABASE_URL only Cuvori's own project address, or a test address on a computer: every call to
   // it carries the secret database key, so another project's address or a typo in the project code never receives it
   const P = "https://tnxujwlfatcvxzevllfr.supabase.co", OWNP = /is not Cuvori's own Supabase project address/;
   for (const v of ["tnxujwlfatcvxzevllfx.supabase.co", "https://other-project.supabase.co", "https://abcdefghijklmnopqrst.supabase.co/", "https://tnxujwlfatcvxzevllfr.supabase.co:8443",
@@ -355,7 +356,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     vuln(!works(r) || r.supabase !== want || (r.notes || []).some(n => OWNP.test(n)), `A21b SUPABASE_URL = ${JSON.stringify(v)} -> ${r.supabase}; notes ${JSON.stringify(r.notes)} (normal: ${want}, no "not Cuvori's own project" note)`);
   }
 }
-{ // A22 (check of 5 December) SUPABASE_URL a test address on a computer: still used (testing with a local Supabase), and the
+{ // A22 (check of 21 November 2026) SUPABASE_URL a test address on a computer: still used (testing with a local Supabase), and the
   // admin page says the payment functions reach the database only on that computer, without repeating the address
   const SAYS = /^SUPABASE_URL is a test address on a computer/;
   for (const [v, want] of [["http://localhost:54321", "http://localhost:54321"], ["127.0.0.1:54321", "http://127.0.0.1:54321"], ["http://[::1]:54321", "http://[::1]:54321"], ["HTTP://LOCALHOST:54321/rest/v1/", "http://localhost:54321"]]) {
@@ -369,7 +370,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     vuln(!works(r) || (r.notes || []).some(n => SAYS.test(n)), `A22b SUPABASE_URL = ${JSON.stringify(v)} -> ${r.supabase}; notes ${JSON.stringify(r.notes)} (normal: no "test address on a computer" note)`);
   }
 }
-{ // A23 (check of 10 December) the address reader's first steps, in ALLOWED_ORIGINS: it adds to Cuvori's own addresses, so a
+{ // A23 (check of 22 November 2026) the address reader's first steps, in ALLOWED_ORIGINS: it adds to Cuvori's own addresses, so a
   // mistake in reading can't hide behind the fallback, as it does in A1 (a broken reading of "https//cuvori.io" falls back to
   // https://cuvori.io, the answer A1 wants). Each entry must be read, or left out, exactly so.
   const OWN = ["https://cuvori.io", "https://www.cuvori.io"], MAIN = "https://main--cuvori.netlify.app";
@@ -383,10 +384,10 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     vuln(!works(r) || JSON.stringify(r.origins) !== JSON.stringify(want), `A23 ALLOWED_ORIGINS = ${JSON.stringify(v)} (${why}) -> allowed ${JSON.stringify(r.origins)} (must be ${JSON.stringify(want)})`);
   }
 }
-{ // A24 (check of 11 December) very long settings: the payment functions still start at once, and an address longer than
+{ // A24 (check of 22 November 2026) very long settings: the payment functions still start at once, and an address longer than
   // 2,000 characters is not read; one of exactly 2,000 still is (its folder is dropped). 120,000 characters: within what one
   // setting can hold when the test starts the functions (a computer takes at most 128 KB per setting from the program starting it),
-  // and far beyond the 5,000 characters Netlify's documentation allows a setting (check of 12 December).
+  // and far beyond the 5,000 characters Netlify's documentation allows a setting (check of 22 November 2026).
   const slashes = (n) => "/".repeat(n);
   for (const [label, set, check] of [
     ["SITE_URL: 120,000 slashes, then https://cuvori.io", { SITE_URL: slashes(120000) + "https://cuvori.io" }, (r) => r.site === "https://cuvori.io" && r.notes.some(n => n.startsWith("SITE_URL is not a web address"))],
@@ -411,7 +412,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     const got = (r.notes || []).some(n => FIX(name)(n) || (name === "ALLOWED_ORIGINS" && /^ALLOWED_ORIGINS has 1 entry not written as a full web address/.test(n)));
     vuln(!works(r) || got !== said, `A24b ${name} = ${JSON.stringify(v)} -> "corrected it" note: ${got ? "yes" : "no"} (must be ${said ? "yes" : "no"})`);
   }
-  // A24c (check of 12 December) what the code and SETUP.md say about long settings: Netlify's documentation allows a setting at
+  // A24c (check of 22 November 2026) what the code and SETUP.md say about long settings: Netlify's documentation allows a setting at
   // most 5,000 characters (the change of June 2026 removed only the limit on all settings together), and at that length the old
   // step took about 0.02 s. They said Netlify keeps settings of any size, and that a long run of slashes slowed every start of
   // the payment functions by seconds or minutes. (Only these words are checked: a text saying the same in other words passes.)
@@ -424,7 +425,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     vuln(!text || !named || wrong.length, `A24c ${file}, where it speaks of long settings: ${text ? "found" : "NOT FOUND"}; Netlify's limit of 5,000 characters ${named ? "named" : "NOT named"}; wrong words: ${wrong.length ? JSON.stringify(wrong) : "none"} (must name Netlify's limit, and never say settings of any size or starts slowed by seconds or minutes)`);
   }
 }
-{ // A25 (check of 13 December) the rule for a host name (HOST_OK) at each of its limits: a part of at most 63 characters,
+{ // A25 (check of 23 November 2026) the rule for a host name (HOST_OK) at each of its limits: a part of at most 63 characters,
   // a name of at most 253, at least two parts, each of a-z, 0-9 and "-" but never "-" at its edges, and an ending of 2 to 63
   // letters or an international one (xn--…). Through ALLOWED_ORIGINS, where the rule alone decides whether an entry becomes
   // an allowed website: names at each limit are kept, names just past it are left out, and nothing typed is repeated.
@@ -512,16 +513,17 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
   const loaded = res.filter(Boolean).length;
   const LOCAL = ["localhost", "127.0.0.1", "[::1]"];
   // what production would do: use another address with a name (warn), or Cuvori's own, a test one on a computer, one with no
-  // name left once the dot at its end is taken off ("https://./": it reaches nothing), or stop (no warning)
+  // name left once the dot at its end is taken off ("https://./"), or with an empty part in its name (two dots in a row, a dot
+  // in front: "https://..", check of 3 December 2026): those reach nothing; or stop (no warning)
   const wantWarn = (v) => { const o = PROD(v); if (!o) return false; const u = new URL(o), h = u.hostname.replace(/[.]$/, "");
-    return !!h && !LOCAL.includes(h) && `${u.protocol}//${h}${u.port ? ":" + u.port : ""}` !== P; };
+    return !!h && !h.split(".").includes("") && !LOCAL.includes(h) && `${u.protocol}//${h}${u.port ? ":" + u.port : ""}` !== P; };
   const stops = ways.filter((v, i) => !res[i] || res[i].error);
   const other = ways.filter((v, i) => res[i] && !res[i].error && res[i].url !== P && !LOCAL.includes(new URL(res[i].url).hostname));
   const told = ways.filter((v, i) => res[i] && !res[i].error && res[i].warn !== wantWarn(v));
   vuln(loaded !== ways.length || stops.length || other.length || told.length || MB > 800,
     `A26b ${ways.length} ways of writing SUPABASE_URL, each loaded on its own (200 to a process; the most memory one held: ${MB} MB, must be at most 800) -> loaded ${loaded}; the payment code stops: ${stops.length}${stops.length ? " " + JSON.stringify(stops.slice(0, 4)) : ""}; another address used: ${other.length}; warned wrongly about production: ${told.length}${told.length ? " " + JSON.stringify(told.slice(0, 3)) : ""} (production would use another address in ${ways.filter(wantWarn).length}; must be: every one starts, none uses another address, none warned wrongly)`);
 }
-{ // A18 (check of 23 November) an address setting written in a way production's older code can't read. Production
+{ // A18 (check of 15 November 2026) an address setting written in a way production's older code can't read. Production
   // (cuvori.netlify.app) still runs the code of 13 October, which reads SITE_URL, SUPABASE_URL and ALLOWED_ORIGINS strictly and
   // stops at startup on any other way of writing them: every payment function there, and the hourly payouts with them. Netlify
   // gives production a changed setting only when it is deployed again, and SETUP.md (Part 3, item 7) says to do just that after

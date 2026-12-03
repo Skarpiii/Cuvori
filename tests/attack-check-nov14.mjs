@@ -1,4 +1,4 @@
-// Check of 14 November (both price plans): two rare cases left over from the check of 13 November.
+// Check of 13 November 2026 (both price plans): two rare cases left over from the check of 13 November.
 // T1 two refunds made in the Stripe dashboard on the same payment, each with 10.00 that had already been paid out to the
 //    freelancer (money that went out twice). When Cuvori's first try at the second one's notice broke off at the Order's
 //    write and Stripe sent it again, the second 10.00 was never said: the Order's note of the first refund names the same

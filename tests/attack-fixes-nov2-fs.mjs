@@ -15,7 +15,7 @@
 //       not allowing it). S3c a closed Order whose refund failed at Stripe (it holds the client's money again): swept.
 //   S4  the note "money held apart … ask Stripe support" never went once Stripe support had released the money.
 //   S5  the sweep read only the 200 oldest marks: with 200 open Orders marked before it, a closed Order's money stayed held
-//       apart for good. Check of 30 November: S5b with Supabase's "Max rows" under a page (1,000), the first answer was
+//       apart for good. Check of 18 November 2026: S5b with Supabase's "Max rows" under a page (1,000), the first answer was
 //       taken for the last one, and a closed Order marked after it kept its money held apart; S5c marks of one same time
 //       across the page edge (sorted by time alone, Postgres gives them in another order for another page): some were read
 //       twice and others not at all.
@@ -372,7 +372,7 @@ await guard("S5", async () => {
     `S5 200 open Orders marked before it, a closed Order with 3.00 still held apart -> one hourly run: moved ${JSON.stringify(moved)} (must be [300]), still held apart ${heldOf(ch)}, mark gone ${!marked(c)}`);
 });
 
-// ---------- S5b–S5c how the sweep reads its marks (check of 30 November) ----------
+// ---------- S5b–S5c how the sweep reads its marks (check of 18 November 2026) ----------
 // The database's answer to the sweep's list of marks, as Postgres and Supabase give it: at most `max` rows an answer
 // (Supabase's "Max rows"), and rows equal in every column of the order in an order of their own for each offset (Postgres
 // gives them in no set order). `asked` gathers every Order the sweep then looks up.
