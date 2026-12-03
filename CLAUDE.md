@@ -41,9 +41,9 @@ The owner reviews the code by pasting lines into the chat. This applies every ti
 
 ## What goes live, and when
 
-- **The page:** `cuvori.io` is GitHub Pages serving `index.html` from `main`. An upload of the page to `main` is live within minutes (the check of 21 November found the live page byte for byte the same as `main`'s `index.html`).
+- **The page:** `cuvori.io` is GitHub Pages serving `index.html` from `main`. An upload of the page to `main` is live within minutes (the check of 14 November 2026 found the live page byte for byte the same as `main`'s `index.html`).
 - **The payment functions** the page calls run at `main--cuvori.netlify.app`, Netlify's build of `main`. Every upload to `main` is built; its payment code is live once Netlify's list shows it **Completed** (app.netlify.com/projects/cuvori/deploys?filter=main).
-- **`production`** is Netlify's production build (`cuvori.netlify.app`), still on the code of 13 October (commit `7131dd0`). The hourly job runs there, and the other payment functions of that code answer there too (the page does not call them: it uses `main--cuvori.netlify.app`). It is deployed only on purpose, with Egidijus's approval, and it reads Netlify's settings only when it is deployed. That older code stops at startup on an address setting written in a way only today's code reads, so the admin page warns about one (`OLD_CODE_READS` in `netlify/lib/cuvori.mjs`, check of 23 November); when production has today's code, remove that check.
+- **`production`** is Netlify's production build (`cuvori.netlify.app`), still on the code of 13 October (commit `7131dd0`). The hourly job runs there, and the other payment functions of that code answer there too (the page does not call them: it uses `main--cuvori.netlify.app`). It is deployed only on purpose, with Egidijus's approval, and it reads Netlify's settings only when it is deployed. That older code stops at startup on an address setting written in a way only today's code reads, so the admin page warns about one (`OLD_CODE_READS` in `netlify/lib/cuvori.mjs`, check of 15 November 2026); when production has today's code, remove that check.
 - **A waiting branch** such as `pricing-v2` changes nothing live until it is merged, which needs Egidijus's approval.
 
 ## Checking another copy of Cuvori
@@ -52,10 +52,27 @@ To show a check failing on the code that is on GitHub, or that a deliberate brea
 
 ## Mistakes made before, and the rule against each
 
-- **Numbers.** Every number in a report or an upload summary (places found, checks passed, files changed) is copied from output produced in that same answer, after the last change to the code and to the check. Never from memory or from an earlier run. (20 November: the summary said 38 places; the check, corrected after that count, found 37.)
-- **Counting a problem.** Before saying how many places have a problem, search the whole repository for every way it can be written, in every kind of file (`.mjs`, `.js`, `.sh`, `.sql`, `.html`, the notes) and every folder, on both branches, and say how the search was done. (After the check of 19 November the report said "seven test files"; there were 36 and one more, and the page and shell tests that did the same were found only on 21 November.)
-- **A test that fails.** A test that fails, even once, is not "a timing slip" until its cause is found: repeat it the way it failed, find what made it fail, and say what that means for a client, a freelancer or the owner. (20 November: a phone swipe that skipped videos was called a timing slip; on a phone a quick swipe really did skip videos.)
+- **Numbers.** Every number in a report or an upload summary (places found, checks passed, files changed) is copied from output produced in that same answer, after the last change to the code and to the check. Never from memory or from an earlier run. (14 November 2026: the summary said 38 places; the check, corrected after that count, found 37.)
+- **Counting a problem.** Before saying how many places have a problem, search the whole repository for every way it can be written, in every kind of file (`.mjs`, `.js`, `.sh`, `.sql`, `.html`, the notes) and every folder, on both branches, and say how the search was done. (After the check of 14 November 2026 the report said "seven test files"; there were 36 and one more, and the page and shell tests that did the same were found only on 14 November 2026.)
+- **A test that fails.** A test that fails, even once, is not "a timing slip" until its cause is found: repeat it the way it failed, find what made it fail, and say what that means for a client, a freelancer or the owner. (14 November 2026: a phone swipe that skipped videos was called a timing slip; on a phone a quick swipe really did skip videos.)
 - **What goes live.** Never say whether an upload changes the live site without checking "What goes live, and when" above. (An upload to `main` was once wrongly called not live; it was the live payment code.)
+- **Dates in labels.** A label such as "check of 3 December 2026" names the day the check was done, by the calendar (`date -u`), never a day still to come. From 13 to 24 November 2026 the labels ran ahead of the calendar and said 14 November to 14 December; on 3 December 2026 each was given the day its check was done (`tests/attack-check-dec3.mjs`, L1, refuses a label dated after today). Some file names still carry the old label (`tests/attack-check-nov14.mjs` to `nov19`, `tests/attack-hourly-nov26.mjs`). Old label → the day its check was done, all in 2026:
+
+  | Old label | Day done |
+  |---|---|
+  | 14, 15, 16, 17 November | 13 November |
+  | 18, 19, 20, 21 November | 14 November |
+  | 22, 23 November | 15 November |
+  | 24, 25 November | 16 November |
+  | 26, 27 November | 17 November |
+  | 28, 29, 30 November | 18 November |
+  | 1, 2, 3 December | 20 November |
+  | 4, 5 December | 21 November |
+  | 10, 11, 12 December | 22 November |
+  | 13 December | 23 November |
+  | 14 December | 24 November |
+
+- **Dates in tests.** A deadline or due date written into a test is either long past (before 2025, to test a refusal) or 2090 and later, never a near date. (`tests/attack-accept.mjs` made its Order to be finished by 1 December 2026; from 2 December the database refused it and none of its 16 checks ran. `tests/attack-check-dec3.mjs`, T1, checks every test file.)
 
 ## Product rules that override everything else
 
