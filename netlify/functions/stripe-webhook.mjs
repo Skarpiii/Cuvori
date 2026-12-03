@@ -28,7 +28,7 @@ export default async (req) => {
   // Netlify. Refused, never acted on, so the second secret alone never signs a notice about Cuvori's money: Stripe shows it
   // as failed, emails, and sends it again once the two are put right. Before, it was answered "received" and dropped, and
   // Stripe never sent it again: a chargeback or a refund made in the Stripe dashboard never reached its Order, and the hourly
-  // run could pay the freelancer money already taken back (check of 17 November).
+  // run could pay the freelancer money already taken back (check of 13 November 2026).
   if (bySecond && !fromConnect && OWN_EVENTS.includes(event.type)) {
     console.error("webhook: a notice about Cuvori's own Stripe account fits only STRIPE_CONNECT_WEBHOOK_SECRET: STRIPE_WEBHOOK_SECRET and STRIPE_CONNECT_WEBHOOK_SECRET look swapped in Netlify; it is refused until they are put right", event.id, event.type);
     return bad("This notice is about Cuvori's own Stripe account, but it fits STRIPE_CONNECT_WEBHOOK_SECRET, not STRIPE_WEBHOOK_SECRET: the two webhook secrets are swapped in Netlify. Put each destination's secret in its own setting (SETUP.md, Part 5); Stripe then sends this notice again.", 400);

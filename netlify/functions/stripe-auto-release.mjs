@@ -14,7 +14,7 @@ const BATCH = 50, PAGE = 200, PAGES = 5;
 // Stripe's account notice keep in line with Stripe. id -> why. The mark is only read when these keys' mode can be told
 // (otherwise nobody is set aside for it). A profile answer without a clear yes or no for "banned" decides nothing here:
 // that freelancer goes after the others, and the Order's own check (isBanned, which stops on such an answer) decides
-// (check of 30 November: it was taken for "banned", the payout held and the admin told the freelancer could not receive
+// (check of 18 November 2026: it was taken for "banned", the payout held and the admin told the freelancer could not receive
 // payments).
 async function unpayable(ids) {
   const out = new Map(), all = [...new Set(ids)];
@@ -51,7 +51,7 @@ const batch = (into) => [...into.ready, ...into.later].slice(0, BATCH);
 // a list read page by page, oldest first, until the hour's batch is full of rows that can be worked on. Each page starts
 // where the one before ended, and only an empty page is the end: one answer holds at most what Supabase's "Max rows"
 // allows (1,000 unless changed), and set under a page, a shorter answer was taken for the last one, so the rows after it
-// were never read (check of 30 November). The list's order ends with the id (`oldestFirst`): Postgres gives rows of one
+// were never read (check of 18 November 2026). The list's order ends with the id (`oldestFirst`): Postgres gives rows of one
 // same time in no set order, another one for another page, and a row was then read twice and another not at all (a run
 // gives every Order it starts the same time).
 const oldestFirst = (col) => `order=${col}.asc,id.asc`;
@@ -117,10 +117,10 @@ export default async () => {
   const done = [], failed = [], skipped = [];
   const aside = (r, why) => (why === "freelancer banned" ? failed : skipped).push({ id: r.id, why });
   // An automatic payout that can't go through says so on its Order, under "Needs a hand" (payoutWaits): the freelancer is
-  // banned, or their Stripe setup isn't finished (check of 26 November: it was skipped every hour without a word, and the
+  // banned, or their Stripe setup isn't finished (check of 17 November 2026: it was skipped every hour without a word, and the
   // Order kept promising the payout on a date gone by), or an accepted price increase is not paid in (check of 25 November
   // 2026: the same silence). One set aside while the lists are read (a banned freelancer's, an unpaid increase's) is
-  // noted at the end of the run, in the time left (check of 27 November: written while the lists were read, before the
+  // noted at the end of the run, in the time left (check of 17 November 2026: written while the lists were read, before the
   // run looked at the clock, the notes of 40 such Orders at slow answers left no time for any payout at all).
   const waits = async (c, what, why) => { await payoutWaits(c, what, why === "freelancer banned" ? "banned" : why === OWING ? "increase_unpaid" : "not_ready").catch(e => console.error("payout note not saved", c && c.id, e && e.message)); };
   const notes = [], noteLater = (c, what, why) => notes.push({ c, what, why });
@@ -145,7 +145,7 @@ export default async () => {
       let row = c;
       if (c.status === "delivered") {
         // a refund made in the Stripe dashboard that the Order does not count yet is counted first (its notice did not get
-        // through): the Order goes into a dispute as when its notice comes, and is not paid out (check of 15 November)
+        // through): the Order goes into a dispute as when its notice comes, and is not paid out (check of 13 November 2026)
         if ((await outsideRefundsCounted(c)).status !== "delivered") { skipped.push({ id: c.id, why: "a refund made in the Stripe dashboard was counted first; the Order is in a dispute" }); continue; }
         if (!cents) throw new Error("amount missing");
         if (await isBanned(c.editor)) { await waits(c, "automatic payout", "freelancer banned"); failed.push({ id: c.id, why: "freelancer banned" }); continue; }
@@ -175,7 +175,7 @@ export default async () => {
   // (a part the Order no longer holds enough for, after a chargeback the bank decided for the client, is set aside: it can't
   // be paid now, and tried every hour it took a place from the others; check of 2 November)
   // (every protected Order still open, page by page until none is left: one answer holds at most what Supabase's "Max rows"
-  // allows, 1,000 unless changed, so an answer shorter than asked for is not taken for the last one. Check of 27 November:
+  // allows, 1,000 unless changed, so an answer shorter than asked for is not taken for the last one. Check of 17 November 2026:
   // 2,000 were read in one answer, and the parts of every Order after them were never paid)
   const open = [];
   for (let from = 0, p = 0; p < 50; p++) {
@@ -333,7 +333,7 @@ export default async () => {
   }
   // One line in the log when something failed or was left for the next hour (its time was up): Netlify keeps nothing a
   // scheduled function sends back, so the answer below was read by nobody, and payouts put off hour after hour showed
-  // nowhere (check of 28 November). A payout that waits for its freelancer (banned, Stripe setup not finished) is no
+  // nowhere (check of 18 November 2026). A payout that waits for its freelancer (banned, Stripe setup not finished) is no
   // failure here: its Order says so, and the log names it each hour.
   const forFreelancer = (f) => f && (f.why === "freelancer banned" || f.why === "freelancer account not ready");
   const broke = failed.filter(f => !forFreelancer(f));
