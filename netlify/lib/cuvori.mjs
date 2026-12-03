@@ -10,7 +10,7 @@ const env = (name) => String(process.env[name] || "").trim();
 // correct (SETTINGS_NOTES, which stripe-status gives a signed-in admin). What was typed, and the address read from it, is
 // never written to the log or shown anywhere: a key or password pasted into the wrong field must not travel further. Only
 // the setting's name is, and Cuvori's own address when that is used instead. That is also why SITE_URL, where Stripe sends
-// people back, is used only when it is Cuvori's own address or a test address on a computer (check of 3 December).
+// people back, is used only when it is Cuvori's own address or a test address on a computer (check of 20 November 2026).
 export const SETTINGS_NOTES = [];
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 // a real host name: letters, digits and hyphens, at most 63 to a part and 253 in all, ending in a name (com, io, xn--…).
@@ -19,14 +19,14 @@ const HOST_OK = (h) => h.length <= 253 && h.split(".").length >= 2 && h.split(".
   && /^([a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(h.split(".").pop());
 // a value with its "/" at the end taken off, in one pass: the pattern /\/+$/ took time growing with the square of a run of
 // slashes, 5 seconds for 120,000 and over 5 minutes for a million, though only about 0.02 s at 5,000 characters, the longest
-// value Netlify's documentation allows a setting (checks of 11 and 12 December)
+// value Netlify's documentation allows a setting (checks of 22 November 2026)
 const noEndSlashes = (s) => { let end = s.length; while (end > 0 && s.charCodeAt(end - 1) === 47) end--; return s.slice(0, end); };
 const LONGEST_ADDRESS = 2000;
 function originOf(value) {
   const typed = String(value || "").trim();
   // longer than any web address (a pasted file, a run of slashes): not an address, so nothing after this ever reads a long
   // value. Netlify's documentation allows a setting at most 5,000 characters (since June 2026 there is no limit on all of them
-  // together); this keeps the start quick even if a longer one ever gets through (checks of 11 and 12 December).
+  // together); this keeps the start quick even if a longer one ever gets through (checks of 22 November 2026).
   if (typed.length > LONGEST_ADDRESS) return null;
   // a line break, tab or other space inside (a paste that wrapped, two lines in one field): not one address. The address
   // reader would quietly drop line breaks and tabs and glue the rest into a made-up address Stripe would send clients to.
@@ -43,7 +43,7 @@ function originOf(value) {
   if (!rest) return null;
   // a %-code in the address itself (cuv%D0%BEri.io): the reader decodes it, so a look-alike letter written that way (a Russian
   // "о") became the other website the rule above keeps out, and a sign became part of the name. Not an address, like the
-  // letter itself (check of 4 December). After the address (a folder, ?x=…) a %-code changes nothing: that part is dropped.
+  // letter itself (check of 21 November 2026). After the address (a folder, ?x=…) a %-code changes nothing: that part is dropped.
   if (rest.replace(/^[\/\\]+/, "").split(/[\/\\?#]/)[0].includes("%")) return null;
   let url; try { url = new URL("https://" + rest); } catch { return null; }
   const local = LOCAL_HOSTS.includes(url.hostname);
@@ -64,7 +64,7 @@ const WHERE = "Correct it in Netlify under Project configuration → Environment
 // separated by commas only, at least one. Any other way of writing them stops every payment function there at startup, the
 // hourly payouts with them. Netlify gives production a changed setting only when it is deployed again (SETUP.md, Part 3,
 // item 7), so a setting this code reads without trouble (semicolons between the addresses, "//" at the end, a list with no
-// address in it) stopped production at that deploy, and nothing said so (check of 23 November). Now the admin page says so,
+// address in it) stopped production at that deploy, and nothing said so (check of 15 November 2026). Now the admin page says so,
 // naming only the setting. OLD_CODE_READS is production's own rule, copied from its configuredOrigin; once production has
 // this code, these lines and their note can go.
 const OLD_CODE_READS = (value) => { let url; try { url = new URL(value); } catch { return false; }
@@ -81,11 +81,14 @@ function addressSetting(name, value, fallback, kind = null) {
 }
 // The address production's older code (13 October) would use for a setting it reads (oldReads), with a dot at the end of
 // its name taken off (cuvori.io. is cuvori.io); null when no name is left ("https://./", also written %2e or as a
-// full-width dot), which reaches nothing. Some of these are not a web address to this code (one ending in a dot, an IP
-// address, a name with "_", an ending of one letter): kind.oldUses is said for them too, unless production would use
-// Cuvori's own address or nothing (check of 28 November 2026: the note said only "not a web address", tests/attack-
-// settings.mjs, A26). Nothing here may fail: a name of only a dot made it fail, and every payment function with it (A26b).
-const oldUsed = (value) => { try { const u = new URL(value), host = u.hostname.replace(/\.$/, ""); return host ? `${u.protocol}//${host}${u.port ? ":" + u.port : ""}` : null; } catch { return null; } };
+// full-width dot) or a part of the name is empty (two dots in a row, a dot in front, only dots: "….supabase.co..",
+// "https://.."), which reaches nothing: the computer's name lookup never asks for such a name (check of 3 December 2026:
+// those were said to get the secret database key, tests/attack-check-dec3.mjs, D1). Some of these are not a web address
+// to this code (one ending in a dot, an IP address, a name with "_", an ending of one letter): kind.oldUses is said for
+// them too, unless production would use Cuvori's own address or nothing (check of 28 November 2026: the note said only
+// "not a web address", tests/attack-settings.mjs, A26). Nothing here may fail: a name of only a dot made it fail, and every
+// payment function with it (A26b).
+const oldUsed = (value) => { try { const u = new URL(value), host = u.hostname.replace(/\.$/, ""); return host && !host.split(".").includes("") ? `${u.protocol}//${host}${u.port ? ":" + u.port : ""}` : null; } catch { return null; } };
 const oldWarns = (value, kind) => { const used = oldUsed(value); try { return !!used && !kind.ok(used); } catch { return true; } };
 function readAddress(name, value, fallback, kind, oldReads) {
   const o = originOf(value);
@@ -99,7 +102,7 @@ const CUVORI_SITE = "https://cuvori.io";
 // The project address is public (it is in the page too); a missing or broken setting must not take every payment function
 // down. Only Cuvori's own project address (or a local one for testing) is used: every call to it carries the secret database
 // key, so the Supabase dashboard's own address pasted in by mistake, another project's address, a typo in the project code
-// or any other website never gets it (check of 4 December: any ….supabase.co address was taken, so a typo in the project
+// or any other website never gets it (check of 21 November 2026: any ….supabase.co address was taken, so a typo in the project
 // code sent the key there). Moving Cuvori to another Supabase project means changing CUVORI_SUPABASE here.
 const CUVORI_SUPABASE = "https://tnxujwlfatcvxzevllfr.supabase.co";
 // oldUses: what production's older code (13 October) would do with such an address if deployed again, as it reads it (check of
@@ -108,17 +111,18 @@ const SUPABASE_PROJECT = { what: `Cuvori's own Supabase project address (${CUVOR
 export const SUPABASE_URL = addressSetting("SUPABASE_URL", env("SUPABASE_URL"), CUVORI_SUPABASE, SUPABASE_PROJECT);
 // SUPABASE_URL a test address on a computer (localhost): used, for testing with a local Supabase, but on Netlify every payment
 // function then fails to reach the database (paying, payouts, the hourly job) and nothing said why. The admin page says so now,
-// as for SITE_URL; which address stays unsaid (check of 5 December).
+// as for SITE_URL; which address stays unsaid (check of 21 November 2026).
 if (env("SUPABASE_URL") && LOCAL_HOSTS.includes(new URL(SUPABASE_URL).hostname))
   note(`SUPABASE_URL is a test address on a computer, so the payment functions reach the database only when they run on that computer: on Netlify, paying, payouts and the hourly job fail. If that is not on purpose, correct it in Netlify under Project configuration → Environment variables.`);
 // Legacy service-role keys are JWTs; new secret keys use only the apikey header. When both are set, the new secret key
 // is used: Supabase is phasing the old keys out, and an old key switched off in Supabase must never shadow a working new one.
 export const SERVICE_KEY = env("SUPABASE_SECRET_KEY") || env("SUPABASE_SERVICE_ROLE_KEY");
 export const STRIPE_KEY = env("STRIPE_SECRET_KEY");
-// A Stripe secret key is one word: sk_live_, sk_test_ (rk_ for a restricted key) and then only letters and digits. A key
+// A Stripe secret key is one word: sk_live_, sk_test_ (rk_ for a restricted key) and then letters, digits and "_". A key
 // with anything else in it (a space or a line break in the middle, from a copy that wrapped; an invisible character; a
-// letter from another alphabet that looks the same) is never sent: Node refuses to send such a header and puts the whole
-// header, the key with it, into its error text, and that text would end up in the Netlify log.
+// letter from another alphabet that looks the same; an organisation key, sk_org_…; capitals, SK_TEST_…) is never sent.
+// Node would not stop all of them: a line break goes into its error text with the whole key, and that text would end up in
+// the Netlify log; a space, a tab or "é" it sends to Stripe as it is (check of 3 December 2026, tests/attack-check-dec3.mjs, K1).
 const KEY_PREFIX = /^(sk|rk)_(live|test)_/;
 // a key's first 3 characters, for the log, only when they are the start of a Stripe or Supabase key (sk_, rk_, pk_, sb_, or
 // eyJ, a JWT's): never secret. Of anything else (a password typed into the wrong setting) nothing is written (check of 26
@@ -131,11 +135,13 @@ export const STRIPE_MODE = !STRIPE_KEY_WHOLE ? null : /^(sk|rk)_live_/.test(STRI
 export const WEBHOOK_SECRET = env("STRIPE_WEBHOOK_SECRET");
 // the optional second endpoint, for events about the freelancers' own Stripe accounts: read like every other setting
 export const CONNECT_WEBHOOK_SECRET = env("STRIPE_CONNECT_WEBHOOK_SECRET");
-// A webhook signing secret is one word: whsec_ and then letters and digits, as Stripe shows it. One with quotes around it, a
-// line break or a space inside (a paste that wrapped), an invisible character, or another key pasted into its place (sk_…,
-// pk_…) can never check Stripe's signature: every notice to that endpoint would be refused, and nothing said why (check of
-// 22 November). The admin page now names the setting to correct, never the secret. Payments stay on: the page records a
-// payment when the client comes back from paying; what only comes as a notice waits until the setting is corrected.
+// A webhook signing secret is one word: whsec_ and then letters and digits, as Stripe shows it ("_", "+", "/", "=" and "-"
+// are let through too, so no real secret is ever refused). One with quotes around it, a line break or a space inside (a
+// paste that wrapped), an invisible character, capitals (WHSEC_…, check of 3 December 2026), or another key pasted into
+// its place (sk_…, pk_…) can never check Stripe's signature: every notice to that endpoint would be refused, and nothing
+// said why (check of 15 November 2026). The admin page now names the setting to correct, never the secret. Payments stay
+// on: the page records a payment when the client comes back from paying; what only comes as a notice waits until the
+// setting is corrected.
 // Automatic payouts wait too (WEBHOOK_SECRET_OK, the hourly job): a chargeback, or a refund made in the Stripe dashboard,
 // reaches its Order only as a notice, and an Order whose client's bank had opened a chargeback was paid out on its date
 // (check of 26 November 2026). The client's own approval and Cuvori's decisions go on.
@@ -151,7 +157,7 @@ const siteRead = env("SITE_URL") ? addressSetting("SITE_URL", env("SITE_URL"), C
 // SITE_URL set to anything but Cuvori's own address, https://cuvori.io or https://www.cuvori.io: a typo such as cuvori.co, a
 // password pasted into the wrong field, another website, cuvori.io with a port number. It was used as it was, with a note on
 // the admin page: a client who had just paid was sent to whoever owns that address (who could ask for their card again), and
-// a password with a dot in it went to Stripe and into every client's address bar (check of 3 December). Now it is never used:
+// a password with a dot in it went to Stripe and into every client's address bar (check of 20 November 2026). Now it is never used:
 // Cuvori's own address is, and the admin page says so. A test address on a computer (localhost) is still used, for testing,
 // and the admin page says so too. Which address was typed stays unsaid, like everything read from a setting.
 const CUVORI_ORIGINS = [CUVORI_SITE, "https://www.cuvori.io"];
@@ -399,8 +405,8 @@ export const STRIPE_VERSION = "2024-06-20";
 // preview version (Stripe's docs: "include the preview header ... in any API request relevant to the allocated funds").
 export const FS_PREVIEW_VERSION = "2026-10-28.preview";
 // The three settings of money held apart are read like every other one (env): a space or a line break around them, and
-// capital letters, change nothing (check of 17 November: "on " with a space after it, or "ON", left it off without a word;
-// check of 18 November: the same for "2026-12-01.Preview", which left Stripe's newer preview version unused).
+// capital letters, change nothing (check of 13 November 2026: "on " with a space after it, or "ON", left it off without a word;
+// check of 14 November 2026: the same for "2026-12-01.Preview", which left Stripe's newer preview version unused).
 export const fsPreview = () => { const v = env("STRIPE_PREVIEW_VERSION").toLowerCase(); return /^20[0-9]{2}-[01][0-9]-[0-3][0-9]\.preview$/.test(v) ? v : FS_PREVIEW_VERSION; };
 export const fsVersion = () => `${fsPreview()}; allocated_funds_preview=v1`;
 export const segregationOn = () => env("STRIPE_FUNDS_SEGREGATION").toLowerCase() === "on";
@@ -1842,8 +1848,8 @@ async function stepStopped(c, what, e) {
 // Stripe uses, so the admin panel shows it under "Needs a hand" and the log names the Order. Written once: an Order whose
 // note (as the run read it) says so already costs no call to the database. It goes when the payout goes through (settle,
 // releaseMilestone) or a decision settles the Order, and comes back the next hour if it is marked as handled while the
-// payout still can't be made. (check of 26 November: such a payout was skipped every hour without a word, and the Order
-// kept promising it on a date gone by; check of 27 November: written again every hour, one database call per Order)
+// payout still can't be made. (check of 17 November 2026: such a payout was skipped every hour without a word, and the Order
+// kept promising it on a date gone by; check of 17 November 2026: written again every hour, one database call per Order)
 // why "increase_unpaid": an Order handed in whose accepted price increase is not paid in (INCREASE_UNPAID; check of
 // 25 November 2026), with the code the client's own approval gets then ("topup_unpaid", stripe-release.mjs); its note goes
 // the same way, once the client has paid and the payout goes through.
@@ -2099,7 +2105,7 @@ export async function failedRefundIn(c, r) {
 // A refund of a cancel or a decision is counted on the Order together with its Stripe id (stripe_refund_id), and its line is
 // written right after. When that line could not be saved and the refund then fails at Stripe, nothing named the refund: it was
 // taken for one never counted, and the Order kept counting it as given back, though the client never got it; the refund made
-// again in the dashboard, as the note said, was then said to have gone out twice (check of 14 November). The Order naming the
+// again in the dashboard, as the note said, was then said to have gone out twice (check of 13 November 2026). The Order naming the
 // refund says it was counted (the id and the total are written in one write), so its line is written now from Stripe's record:
 // the new prices one line per refund; today's prices one line for all the refunds the Order names (a refund made from several
 // payments, a top-up), as the settlement writes it, so the settlement finds it when it is tried again.
@@ -2359,7 +2365,7 @@ export async function refundToClient(c, cents, opts = {}) {
   try {
     // Cuvori's refunds the books already count (their lines name them: an earlier decision's, or one counted while this step
     // was under way, countOwnRefunds) are no part of this refund: the payment has that much less to give back, and they never
-    // stand for what this refund still has to give (check of 15 November: a refund made from two payments, its first part
+    // stand for what this refund still has to give (check of 13 November 2026: a refund made from two payments, its first part
     // counted at a refund in the dashboard; the step, tried again, took that part for its own and the client got less)
     const lined = new Set(((await db.select("order_payments", `order_id=eq.${c.id}&kind=eq.refund&status=eq.succeeded&select=provider_ref`)) || []).flatMap(l => String(l.provider_ref || "").split(",")));
     for (const s of sources) {
@@ -2393,7 +2399,7 @@ export async function refundToClient(c, cents, opts = {}) {
       catch (e) {
         // The key was first used for a refund of this step that failed at Stripe since (its answer was lost, so the key was
         // kept), and the amount changed before this try (a refund made in the dashboard meanwhile): Stripe refuses the key
-        // for another amount, and the step stayed stuck for good (check of 15 November). That failed refund is this step's
+        // for another amount, and the step stayed stuck for good (check of 13 November 2026). That failed refund is this step's
         // refund, as when Stripe gives it back for the same amount: given back and come back (failedBefore), its "failed"
         // notice handled first; what it does not cover of this payment is refunded now.
         // (only Stripe's "this key was used for a different request", never "a request with this key is still running")
@@ -2464,7 +2470,7 @@ export async function reverseTransfers(c, cents, why) {
 // starts where the one before ended, and only an empty answer ends the list: one answer holds at most what Supabase's
 // "Max rows" allows, and set under a page, the first answer was taken for the last one; marks of one same time are in the
 // order of their scope, as Postgres gives rows of one time in another order for another page, and some were read twice
-// and others not at all (check of 30 November).
+// and others not at all (check of 18 November 2026).
 export const HELD_APART_NOTE = "money held apart at Stripe: ";
 const heldNoteOf = (charge) => (n) => n.startsWith(`${HELD_APART_NOTE}${charge} `);
 const anyHeldNote = (n) => n.startsWith(HELD_APART_NOTE);
@@ -2650,7 +2656,7 @@ export async function announceDecision(c, at = null) {
         // decision was saved, as that version did. Check of 7 November, re-check)
         const body = `Cuvori decision: ${note}`;
         // (looked up by its start, never with the whole reason in the address: a long one, 2,000 characters of Chinese say,
-        // made it longer than the 16 KB the database takes, and the reason was never told. Check of 27 November)
+        // made it longer than the 16 KB the database takes, and the reason was never told. Check of 17 November 2026)
         const same = note ? ((await db.select("messages", `conversation_id=eq.${c.conversation_id}&kind=eq.text&sender=eq.${ev.actor}&body=like.${q("Cuvori decision:")}*&select=id,body,payload,created_at`)) || []).filter(m => m && m.body === body) : [];
         const told = same.some(m => m.payload && m.payload.decision_of === c.id && m.payload.attempt === attempt);
         if (note && !told) await db.insert("messages", { conversation_id: c.conversation_id, sender: ev.actor, kind: "text", body, payload: { decision_of: c.id, attempt } });
@@ -2926,7 +2932,7 @@ export async function countBeforeOutsideRefund(c, pi) {
 // now, before anything compares the Order's refund total with its lines (recordClosedChargeback, as when Stripe sends the
 // notice again). Otherwise the total ran ahead of the lines by that much, and a refund made in the Stripe dashboard meanwhile
 // was taken for money the Order already counted: 18.50 of a 133.50 refund never counted, and a decision then paid the
-// freelancer money that was not there, nothing said (check of 15 November, re-check). One that can't be written now is left to
+// freelancer money that was not there, nothing said (check of 13 November 2026, re-check). One that can't be written now is left to
 // Stripe's notice sent again, as before.
 async function lostChargebackLine(c) {
   if (c.chargeback_status !== "lost" || !isStripeId(c.chargeback_id)) return c;
@@ -2938,7 +2944,7 @@ async function lostChargebackLine(c) {
 // What a cancel or a decision under way (its resolved_at) already had counted of its refund before it was finished: its own refunds
 // that Stripe made with their answer lost and that a chargeback or a refund made in the Stripe dashboard counted first
 // (countOwnRefunds: their lines name the step). That much of the step's refund is done: never refunded again, and the finished
-// step says it was refunded (check of 16 November: the step said 0.00 refunded: the chat card "Cancelled — 0.00 EUR refunded",
+// step says it was refunded (check of 13 November 2026: the step said 0.00 refunded: the chat card "Cancelled — 0.00 EUR refunded",
 // the Order's refund amount and its history). Only this step's: an earlier decision's, sent back to Cuvori by a chargeback, is
 // never taken for a new one's.
 const OWN_EARLY = "refund counted at ";
@@ -2954,7 +2960,7 @@ async function earlyRefunded(c) {
 // Otherwise the Order still counted that money as held: when the bank decided for the client, the decision went back to
 // Cuvori with the refund never counted ("Nothing was lost — please try again"), and a new decision paid the freelancer money
 // the client already had back; a refund in the dashboard meanwhile was taken for money the Order held, and what went out twice
-// was never said (check of 15 November). Only Cuvori's own refunds of the Order (never the card fee's or a late payment's)
+// was never said (check of 13 November 2026). Only Cuvori's own refunds of the Order (never the card fee's or a late payment's)
 // made since the step began, while it is under way and has counted no refund yet, also when only some of its payments' refunds
 // were made. Counted with their lines (the total, then the lines naming them), so the step, tried again, takes them for refunds
 // the books count, never for its own, and gives back only what is still owed (refundToClient). Never more than the Order holds:
@@ -2971,7 +2977,7 @@ async function countOwnRefunds(c, ev) {
   if (ids.length > 200) return c;
   // An earlier try counted them and their line was not saved (the total is written first): the total is then ahead of the lines
   // by that much, and only the line is written now. Counted again, the total took them twice, or (nothing held any more) the
-  // line said 0.00 and the note said money went out twice when it had not (check of 15 November, re-check).
+  // line said 0.00 and the note said money went out twice when it had not (check of 13 November 2026, re-check).
   const counts = rows.filter(r => r.note !== "dashboard_refund_paid_out");
   const ahead = Math.max(nz(c.refunded_cents) - (counts.filter(r => r.kind === "refund" || r.kind === "chargeback").reduce((a, r) => a + countedOf(r), 0) - failedBackOf(counts)), 0);
   const before = Math.min(ahead, all), cents = Math.min(all - before, heldCents(c));
@@ -2991,7 +2997,7 @@ async function countOwnRefunds(c, ev) {
 // A refund made in the Stripe dashboard whose notice broke off after its lines were written (the Order's write refused for a
 // moment): until Stripe sent the notice again, the Order still counted that money as held, and a payout in between (the
 // client approving, the review period ending, Cuvori's decision, a part approved) paid the freelancer money the client already
-// had back; the notice sent again then said nothing (check of 15 November). Before any payout such a refund is handled now,
+// had back; the notice sent again then said nothing (check of 13 November 2026). Before any payout such a refund is handled now,
 // from Stripe's record of its payment, as if its notice had come (under the Order's lock, with a fresh row): one that leaves
 // money held puts the Order in a dispute as always, and a payout or decision under way pays only what is still held. The
 // Order as it is then.
@@ -3040,7 +3046,7 @@ export async function twiceSaid(c, chargeId, twiceAll) {
   catch (e) { if (e.status !== 409) throw e; await db.update("money_keys", `scope=eq.${q(scope)}`, { key }); }
 }
 // The words that say it. A later refund of the payment that went out twice as well also says the total that went out twice
-// on the payment (all), so its note is told apart from an earlier one of the same amount (check of 14 November: with two
+// on the payment (all), so its note is told apart from an earlier one of the same amount (check of 13 November 2026: with two
 // refunds of 10.00 each, the second's notice broken off and sent again, the first refund's note was taken for the second
 // one's, and the second 10.00 was never said).
 const twiceInAll = (cents, all) => all > cents ? ` (${(all / 100).toFixed(2)} in all on this payment)` : "";
@@ -3104,7 +3110,7 @@ async function settleLocked(c0, actor, ev) {
     if (!rows || !rows[0]) throw new Error("order changed during settlement");
     c = rows[0];
     // (a refund the books already show: counted while this step was under way, then failed at Stripe and come back, and given
-    // back by Stripe again for this try: its line is there, never written twice; check of 15 November)
+    // back by Stripe again for this try: its line is there, never written twice; check of 13 November 2026)
     if (kind === "refund" && inLedger("refund", ref)) return;
     await db.insert("order_payments", { order_id: c.id, provider: "stripe", status: "succeeded", kind, amount_cents: cents, provider_ref: String(ref).slice(0, 200), note: ev });
   };
@@ -4681,7 +4687,7 @@ async function closeDisputeLocked(c0, o, won, lost) {
     // (an Order that closes: the notes of stopped steps and of a decision not on record go, closedNote)
     // (an Order sent back to a dispute: the stuck decision is gone, so its "decision not on record" note goes too; the dispute
     // asks for Cuvori's new decision. Check of 6 November, second round: the note said the old one "is then carried out")
-    // (and so does its stopped settlement's note: "please try again" no longer applies; check of 15 November)
+    // (and so does its stopped settlement's note: "please try again" no longer applies; check of 13 November 2026)
     // (the note from the note as it is when written: one another step saved meanwhile stays, updateNoted)
   }, (n) => refundedTwice(o, principalLeft, overlap, unrecovered > 0 ? addNote(redecide ? dropNote(n, droppedDecision) : keepOpen ? n : closedNote(n), pb.unpulled !== undefined
       ? `chargeback lost; ${(unrecovered / 100).toFixed(2)} could not be pulled back from the freelancer — Cuvori covered it, check by hand`
@@ -4801,7 +4807,7 @@ async function recordClosedChargeback(c, disputeId) {
   const plan = parseChargebackPlan(stored.key);
   // The Order's write that closes the chargeback as lost carries its counted total: when the Order shows this chargeback lost,
   // that write landed, whatever its total says now (a refund that failed at Stripe since took its part off again: Stripe's
-  // "decided" notice sent again then failed every time; check of 15 November). Otherwise the total must count it already.
+  // "decided" notice sent again then failed every time; check of 13 November 2026). Otherwise the total must count it already.
   const landed = c.chargeback_id === disputeId && c.chargeback_status === "lost";
   if (!landed && nz(c.refunded_cents) < plan.after) throw new Error("chargeback counter is not recorded");
   const p2 = isPlan2(c), amount = p2 && plan.line !== undefined ? plan.line : plan.amount;
