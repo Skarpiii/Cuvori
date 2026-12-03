@@ -1,14 +1,14 @@
-// Checks of 20 and 21 November: every test reads and loads the copy of Cuvori it is pointed at.
+// Checks of 14 November 2026: every test reads and loads the copy of Cuvori it is pointed at.
 // The tests can be run against another copy of the repository (TARGET=<folder>): to show a check failing on the code that
 // is on GitHub now, or that a deliberate break of the code is caught. A test that finds the repository by itself instead
 // (from its own file: new URL("../…", import.meta.url), __dirname, dirname "$0"; or from the folder it was started in:
 // process.cwd()) then quietly checks this folder's code, page, database scripts or notes, not the copy's, and passes or
-// fails for the wrong copy. 20 November: 36 test files and A23 of attack-functions.mjs did. 21 November: this check had
+// fails for the wrong copy. 14 November 2026: 36 test files and A23 of attack-functions.mjs did. 14 November 2026: this check had
 // looked only at the .mjs files directly in tests/, and took a test that followed ROOT alone as fine: the page tests (.js),
 // the shell tests (.sh), the page tests next to index.html, the XSS proofs and the database runner did the same, and
 // limits-match.mjs followed ROOT but not TARGET. Every such place must follow TARGET and fall back to this copy only when
 // it is not set.
-// Also 21 November: a copy as GitHub's upload page leaves it must run too. That page drops the mark that lets a file be
+// Also 14 November 2026: a copy as GitHub's upload page leaves it must run too. That page drops the mark that lets a file be
 // started on its own (tests/db/run.sh and load.sh arrived without it), so every shell script is started with bash (T6).
 // Run: node tests/target-follow.mjs
 import fs from "node:fs";

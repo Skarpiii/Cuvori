@@ -1,5 +1,5 @@
-// Check of 15 November (both price plans): four problems found by random payment sequences with three new faults (a payment
-// line refused, the Order's write refused, a key refused), report of 14 November.
+// Check of 13 November 2026 (both price plans): four problems found by random payment sequences with three new faults (a payment
+// line refused, the Order's write refused, a key refused), report of 13 November 2026.
 // U1 (A) a refund made in the Stripe dashboard whose notice broke off at the Order's write (its line written, the Order's
 //    total not): until Stripe sent the notice again the Order still counted that money as held, and a payout in between (the
 //    client approving, the review period ending, Cuvori's decision, a part approved) paid the freelancer money the client

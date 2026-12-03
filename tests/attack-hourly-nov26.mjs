@@ -1,4 +1,4 @@
-// Check of 26 November (both branches): the hourly job's automatic payouts (netlify/functions/stripe-auto-release.mjs).
+// Check of 17 November 2026 (both branches): the hourly job's automatic payouts (netlify/functions/stripe-auto-release.mjs).
 // H1–H3 a payout that can't go through says so: the freelancer's Stripe setup is not finished, or they are banned. Before,
 //    the run skipped the Order (or the part) every hour without a note, a log line or a message, and the Order kept
 //    promising a payout "automatically on" a date gone by.
@@ -13,7 +13,7 @@
 //    also when its payout stopped and the hourly run finished it. Before, the hourly run finished it in silence, and the
 //    admin's try again found nothing held.
 // H13–H14 what stays as it was: a payout that can go through, and other notes on the Order.
-// Check of 27 November (the check of the fixes above, before they went up):
+// Check of 17 November 2026 (the check of the fixes above, before they went up):
 // H15–H16 many Orders (or parts) of a banned freelancer hold back nothing, also while their notes are written: the notes
 //    were written while the run was still reading its lists, before it looked at the clock, so with 40 of them (300 ms a
 //    call) or 200 (60 ms) no automatic payout was made at all, and a run went past Netlify's 30 seconds.
@@ -28,12 +28,12 @@
 //    in one answer, and Supabase answers at most what its "Max rows" setting allows: 1,000 unless changed, 500 here).
 // H23–H24 guards of the fix: a decision whose claim did not go through is never told; and the database writes times its
 //    own way ("…+00:00"), which must not keep a decision from being told.
-// Check of 28 November:
+// Check of 18 November 2026:
 // H25–H27 the hourly run says in the log when something failed or was left for the next hour: Netlify keeps nothing a
 //    scheduled function sends back, so its summary (what failed, what was left when its time was up) was read by nobody.
 //    No line when nothing is wrong, or when only freelancers' payouts wait (each of those is noted on its Order); and a
 //    won chargeback with nothing left to pay back is no failure.
-// Check of 29 November:
+// Check of 18 November 2026:
 // H28 what the admin reads when a decision can't be saved: the page showed its own sentence for the code "provider_down"
 //    ("The payment service didn't answer. Nothing was lost"), also when the refund under way was then finished by the
 //    hourly job without the admin's note.
@@ -41,7 +41,7 @@
 //    hourly job, every decision the old one finished (told to nobody) would be told on its first run, months late.
 // H30 the hourly job's telling step, run in the moment between a decision being saved and its Order being claimed,
 //    never removes it: the decision was then carried out and told to nobody.
-// Check of 30 November (how the hourly job reads its lists of Orders due and of stopped payouts):
+// Check of 18 November 2026 (how the hourly job reads its lists of Orders due and of stopped payouts):
 // H31–H31b rows of one same time are each read once: the lists were read 200 rows at a time, sorted by time alone, and
 //    Postgres gives rows of one time in no set order, another one for another page (a run gives every Order it starts
 //    the same time). On Postgres 16, 50 Orders of one time across the 200-row edge: 12 were read twice and 12 not at
@@ -74,7 +74,7 @@ const NOT_READY = /not ready to receive money/, BANNED = /cannot receive payment
 const parse = (q) => { const f = []; for (const [k, v] of new URLSearchParams(q)) { if (["select", "limit", "order", "offset"].includes(k)) continue; const m = v.match(/^(eq|neq|lte|gte|lt|gt|in|is|like)\.(.*)$/); if (m) f.push({ k, op: m[1], v: m[1] === "in" ? m[2].replace(/^\(|\)$/g, "").split(",").map(decodeURIComponent) : m[2] }); } return f; };
 const match = (r, f) => f.every(x => x.op === "eq" ? String(r[x.k]) === x.v : x.op === "neq" ? String(r[x.k]) !== x.v : x.op === "in" ? x.v.includes(String(r[x.k])) : x.op === "lte" ? r[x.k] != null && r[x.k] <= x.v : x.op === "lt" ? r[x.k] != null && r[x.k] < x.v : x.op === "gt" ? r[x.k] != null && r[x.k] > x.v : x.op === "gte" ? r[x.k] != null && r[x.k] >= x.v : x.op === "like" ? new RegExp("^" + x.v.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$").test(String(r[x.k] ?? "")) : x.op === "is" ? (x.v === "null" ? r[x.k] == null : r[x.k] != null) : true);
 // Rows equal in every column of the order come from Postgres in no set order, and a page asked with another offset may
-// give them in another (check of 30 November, seen on Postgres 16). With tiesAnyOrder on, such rows come in an order of
+// give them in another (check of 18 November 2026, seen on Postgres 16). With tiesAnyOrder on, such rows come in an order of
 // their own for each offset; otherwise as they stand.
 let tiesAnyOrder = false;
 const tieKey = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h; };
@@ -472,7 +472,7 @@ const runLogged = async (fn = run) => { const from = logs.length; const r = awai
     `H27 a payout that went through -> summary lines ${a.lines.length}; a banned freelancer's payout -> ${b.lines.length}; a freelancer's Stripe setup not finished -> ${n.lines.length}; a won chargeback with nothing to pay back -> ${x.lines.length}${x.lines[0] ? " " + JSON.stringify(x.lines[0].slice(0, 120)) : ""} (must: none: nothing failed and nothing was left)`);
 }
 
-// ===== H28–H30: Cuvori's decisions (check of 29 November) =====
+// ===== H28–H30: Cuvori's decisions (check of 18 November 2026) =====
 const ROOT = process.env.TARGET || new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 const lib = await import(ROOT + "/netlify/lib/cuvori.mjs");          // the same copy the functions use
 { // H28 what the admin reads (the page's own words, in English) when the decision's record is refused
@@ -527,7 +527,7 @@ const lib = await import(ROOT + "/netlify/lib/cuvori.mjs");          // the same
     `H30 the telling step ran between the decision's record and its claim -> decision ${r.status}, Order ${c.status}, paid ${paid(c) / 100}, reason in the chat ${t.msgs}, mark ${t.marks} (must: 1 and 1)`);
 }
 
-// ===== H31–H33c (check of 30 November): how the lists are read =====
+// ===== H31–H33c (check of 18 November 2026): how the lists are read =====
 const stopped = (c, at) => Object.assign(c, { status: "releasing", resolution: "release", split_editor_cents: 10000, refund_cents: 0, resolved_by: users.cl.id, resolved_at: at });
 { // H31 50 Orders due at one same time, across the 200-row page edge, behind 175 Orders of a banned freelancer
   isolate(); ready();

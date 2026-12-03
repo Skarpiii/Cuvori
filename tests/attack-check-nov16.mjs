@@ -1,6 +1,6 @@
-// Check of 16 November (both price plans): what a cancel or a decision says it refunded.
+// Check of 13 November 2026 (both price plans): what a cancel or a decision says it refunded.
 // V1 a cancel's or a decision's refund made at Stripe with its answer lost, counted first at a chargeback the bank then decided
-//    for Cuvori, or at a refund made in the Stripe dashboard meanwhile (the fix of 15 November): when the hourly run finished the
+//    for Cuvori, or at a refund made in the Stripe dashboard meanwhile (the fix of 13 November 2026): when the hourly run finished the
 //    step, it said 0.00 refunded: the chat card both people see ("Cancelled — 0.00 EUR refunded"), the Order's refund amount
 //    and its history. The money was right. Now the step counts what was refunded first as its own refund.
 // V2 a decision's refund made from two payments, one made with its answer lost and counted at a chargeback, the other not

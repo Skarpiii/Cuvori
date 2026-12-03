@@ -1,8 +1,8 @@
 #!/bin/bash
-# The rule Netlify runs before every build (tools/netlify-skip-build.sh). Since the check of 19 November it never cancels a
+# The rule Netlify runs before every build (tools/netlify-skip-build.sh). Since the check of 14 November 2026 it never cancels a
 # build: when uploads come seconds apart, Netlify skips a build that a newer upload has overtaken and counts it as built,
 # so a rule that skipped "only tests changed since the last build" cancelled the newer upload too, and the payment code of
-# the overtaken one was never built (the webhook fix of 18 November, main 8eb0e0f: Netlify showed it "Skipped" and the next
+# the overtaken one was never built (the webhook fix of 14 November 2026, main 8eb0e0f: Netlify showed it "Skipped" and the next
 # upload "Failed: no content change"). Every upload is built now (a branch deploy costs no credits; production is built
 # only on purpose). Runs the rule in a throwaway repository, the way Netlify runs it before a build.
 cd "${TARGET:-$(dirname "$0")/..}"   # the copy under test (TARGET), else this one
@@ -20,7 +20,7 @@ g() { git -C "$T" "$@" >/dev/null 2>&1; }
 g init -q; g config user.email t@t; g config user.name t
 c() { local f; for f in "$@"; do mkdir -p "$T/$(dirname "$f")"; echo "$RANDOM$RANDOM" >> "$T/$f"; done; g add -A; g commit -q -m x; git -C "$T" rev-parse HEAD; }
 base=$(c index.html netlify/lib/cuvori.mjs netlify/functions/stripe-release.mjs netlify.toml tests/a.mjs SETUP.md supabase/schema_v1.sql realtest.js)
-# what happened on 18 November: the webhook fix, overtaken by a test-only upload a few seconds later; Netlify skipped the
+# what happened on 14 November 2026: the webhook fix, overtaken by a test-only upload a few seconds later; Netlify skipped the
 # fix's build and gave the test-only upload the skipped one as "the last commit we built"
 fix=$(c netlify/functions/stripe-webhook.mjs);         tst=$(c tests/attack-check-nov18-live.mjs tests/run-all.sh)
 check "a payment-code upload overtaken by a test-only one (Netlify skipped its build) -> build" 1 "$fix" "$tst"

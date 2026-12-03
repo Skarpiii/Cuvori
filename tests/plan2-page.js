@@ -368,7 +368,7 @@ const say = (list) => list.length ? ' — ' + list.join('; ') : '';
       }
       await ctx.close();
     }
-    // 18. a cancel's line in the Order's history says what went back to the client (check of 16 November: it said €0, the
+    // 18. a cancel's line in the Order's history says what went back to the client (check of 13 November 2026: it said €0, the
     //     freelancer's share, on every cancel), and a payout's line still says what was released
     for (const lang of RUN) for (const plan of [2, 1]) for (const role of ['client', 'freelancer']) {
       const T = (k) => tx(lang, k);

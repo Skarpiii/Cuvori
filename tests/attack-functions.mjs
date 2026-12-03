@@ -9,7 +9,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 const F = (process.env.TARGET || new URL("..", import.meta.url).pathname.replace(/\/$/, "")) + "/netlify/functions/";
 // the payment code under test, also for the checks that load it directly (A24, A26, A27, A28): the copy TARGET names, never
-// only this folder's (check of 19 November: they always loaded this folder's, so a check against another copy missed them)
+// only this folder's (check of 14 November 2026: they always loaded this folder's, so a check against another copy missed them)
 const LIB_URL = pathToFileURL(F + "../lib/cuvori.mjs").href, NETLIFY_URL = pathToFileURL(F + "../").href;
 console.log("TARGET", F);
 const out = [];
@@ -285,7 +285,7 @@ for (const [name, fn] of [["checkout", checkout], ["release", release], ["resolv
   const a = await call(webhook, req("POST", "x", { raw, headers: { "stripe-signature": `t=${s.t},v1=${s.v1},v1=${"0".repeat(64)}` } }));
   const b = await call(webhook, req("POST", "x", { raw, headers: { "stripe-signature": `t=${s.t},v1=${"0".repeat(64)},v1=${s.v1}` } }));
   // while a webhook secret is changed in Stripe a notice carries two signatures, in an order Stripe does not promise: both orders
-  // are taken (check of 19 November: only the right one first was checked)
+  // are taken (check of 14 November 2026: only the right one first was checked)
   vuln(a.status === 400 || b.status === 400, `A17a valid v1 followed by a 2nd v1 (secret rotation) -> HTTP ${a.status} ${a.json && a.json.error}; reversed order -> HTTP ${b.status} ${b.json && b.json.error} (must both be taken)`);
   const c = await call(webhook, req("POST", "x", { raw, headers: { "stripe-signature": `t=abc,v1=${s.v1}` } }));
   const d = await call(webhook, req("POST", "x", { raw, headers: { "stripe-signature": `v1=${s.v1}` } }));
@@ -340,7 +340,7 @@ for (const [name, fn] of [["checkout", checkout], ["release", release], ["resolv
 info(`A22 source_transaction on transfers: ${[...new Set(STRIPE.transfers.map(t => t.source_transaction ? "set" : "missing"))].join(",")} (missing = release draws on whatever *available* balance exists)`);
 // ---------- A23: stored XSS in the contract chat card (index.html) -> session theft -> stripe-release as the client
 {
-  const html = fs.readFileSync(F + "../../index.html", "utf8");   // the page of the copy under test (TARGET), check of 20 November
+  const html = fs.readFileSync(F + "../../index.html", "utf8");   // the page of the copy under test (TARGET), check of 14 November 2026
   const pick = (re) => { const m = html.match(re); if (!m) throw new Error("not found: " + re); return m[0]; };
   const src = [pick(/function escapeHtml\(s\)\{.*\}/), pick(/const O_CARD_EVENTS=\{[\s\S]*?\};/), pick(/function money\(n,cur\)\{.*\}/), pick(/const oMoney=\(cents,cur\)=>.*;/), pick(/function fill\(str, vars\)\{.*\}/), pick(/function contractCardHtml\(m\)\{[\s\S]*?\n  \}/)].join("\n");
   const t = (k) => escapeHtmlLocal(String(k));   // unknown keys come back escaped, like the page's t()
@@ -424,7 +424,7 @@ info(`A22 source_transaction on transfers: ${[...new Set(STRIPE.transfers.map(t 
     "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "1️⃣", "ᄀ", "ᅡ", "ᆨ", "क्ष", "्", "ำ", "\r\n", "\n", " ", "\uD83D", "\uDE00", "\u{1D165}"];
   // a sound random generator (mulberry32, its whole answer used), seeded so every run tries the same texts. The one used
   // before took the remainder of a simple formula, which repeats itself: only 14 of the 28 pieces ever came up, never an
-  // emoji with a skin tone, England's flag, a keycap, a line break or the second half of an emoji (check of 13 December)
+  // emoji with a skin tone, England's flag, a keycap, a line break or the second half of an emoji (check of 23 November 2026)
   let seed = 28; const rnd = (k) => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return Math.floor(((t ^ (t >>> 14)) >>> 0) / 4294967296 * k); };
   const wrong = [], used = new Set(); let tried = 0;

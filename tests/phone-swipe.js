@@ -1,11 +1,11 @@
-// Check of 21 November: on a phone, one swipe moves one video, however fast the finger is.
+// Check of 14 November 2026: on a phone, one swipe moves one video, however fast the finger is.
 // The galleries that show one video at a time (the gallery on each professional's card, and the video viewer) scroll with
 // the browser's own swipe and snap to a video. Without "scroll-snap-stop: always" a quick swipe carried on past the next
-// video: on GitHub's page of 20 November a fast swipe landed on video 3 or 4 of 6, a flick on 5 or 6, so a client
+// video: on GitHub's page of 14 November 2026 a fast swipe landed on video 3 or 4 of 6, a flick on 5 or 6, so a client
 // swiping through someone's work skipped videos without seeing them (the galleries check failed once on main for this
 // reason, when a swipe of the test came out faster than usual). Each swipe below starts on a fresh page and is repeated,
 // on two phones, slow, fast and as a flick; a second swipe must move one more video, and the arrows still move one.
-// Check of 24 November: "scroll-snap-stop: always" alone is not enough. It asks the browser to stop a swipe at the next video,
+// Check of 16 November 2026: "scroll-snap-stop: always" alone is not enough. It asks the browser to stop a swipe at the next video,
 // and the browser does not always: in Chrome 153 a flick on a phone about 390 pixels wide (an iPhone 13's) went on to the
 // video after it in some runs and not in others, depending on how fast the touches came. So the page now holds a swipe to
 // the next video itself, and the checks below no longer depend on the browser: with that rule switched off (as in a browser
@@ -47,7 +47,7 @@ async function drag(ctx, page, trackSel, { fx = 0.5, fy = 0.5, dx = 0, dy = 0, m
   await page.waitForTimeout(settle);
   await cdp.detach();
 }
-// the flick of 21 November, starting just left of the gallery's arrow (on a narrow phone 85% of the way across is the arrow)
+// the flick of 14 November 2026, starting just left of the gallery's arrow (on a narrow phone 85% of the way across is the arrow)
 async function flick(ctx, page, trackSel) {
   const at = await page.evaluate((s) => { const t = document.querySelector(s), a = t.parentElement.querySelector('.car-next').getBoundingClientRect(), r = t.getBoundingClientRect(); return (a.x - r.x) / r.width - 0.04; }, trackSel);
   await drag(ctx, page, trackSel, { fx: Math.min(0.85, at), dx: -300, moves: 5, wait: 4 });
@@ -115,7 +115,7 @@ const nth = (s) => +((/(\d+) (?:\/|of) \d+/.exec(s) || [])[1] || 0);            
       await ctx.close();
     }
   }
-  // check of 24 November: one swipe, one video, also where the browser itself would not stop at the next video
+  // check of 16 November 2026: one swipe, one video, also where the browser itself would not stop at the next video
   for (const phone of ['iPhone 13', 'Pixel 7', 'iPhone SE', 'Galaxy S24']) {
     const open = async () => {
       const ctx = await b.newContext({ ...devices[phone] }); const page = await ctx.newPage();

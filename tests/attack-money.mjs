@@ -7,7 +7,7 @@ const out = [];
 const vuln = (cond, m) => out.push((cond ? "VULNERABLE " : "safe       ") + m);
 const info = (m) => out.push("info       " + m);
 // the second webhook secret (the freelancers' own Stripe accounts): the functions read it once, as they start, so it is set
-// before they are loaded (check of 18 November: set later, in B13, it never reached them, and B13b/B13c passed only
+// before they are loaded (check of 14 November 2026: set later, in B13, it never reached them, and B13b/B13c passed only
 // because the notice fitted neither secret)
 process.env.STRIPE_CONNECT_WEBHOOK_SECRET = "whsec_connect";
 const fx = await fns();

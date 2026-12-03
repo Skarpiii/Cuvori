@@ -10,6 +10,9 @@
 // A1 a stale Accept, A2 the version shown (normal), A3 no version, A4 the other entry points, A5 what the database saves,
 // A6 a made-up text, A7 who may write it, A8 a later amendment, A9 an Order from before v18 (normal), A10 running v38,
 // A11 the page. Every database check is rolled back.
+// The Order's deadline is 2099-12-01, like the other tests' Orders: it was 2026-12-01, which the database refuses since
+// 2 December 2026 (a deadline must not be in the past), so none of these checks ran (check of 3 December 2026,
+// tests/attack-check-dec3.mjs, T1 and T2).
 // Run: node tests/attack-accept.mjs   (needs the local Postgres of tests/db; it is started here)
 import fs from "node:fs";
 import path from "node:path";
@@ -41,7 +44,8 @@ const owner = "reset role; select set_config('request.jwt.claim.sub', '', true);
 // 851 the client, 852 the freelancer ("Max Films"), 853 a stranger
 const CV = "'1c000000-0000-0000-0000-000000000001'";
 const O = `(select id from public.contracts where conversation_id = ${CV} order by created_at desc limit 1)`;
-const ORDER = (cents, title = "Wedding film") => `'{"title":"${title}","scope":"Edit the wedding day into a 10-minute film","deliverables":"Final 4K MP4","price_cents":${cents},"deadline":"2026-12-01","revisions":2,"rights":"full","mode":"escrow","language":"en","law":"DE","milestones":[]}'`;
+const DEADLINE = "2099-12-01";   // never in the past (see above)
+const ORDER = (cents, title = "Wedding film") => `'{"title":"${title}","scope":"Edit the wedding day into a 10-minute film","deliverables":"Final 4K MP4","price_cents":${cents},"deadline":"${DEADLINE}","revisions":2,"rights":"full","mode":"escrow","language":"en","law":"DE","milestones":[]}'`;
 const SETUP = `
   insert into auth.users (id, email, raw_user_meta_data) values (${U("851")}, 'eva851@t.com', '{"first_name":"Eva"}'), (${U("852")}, 'max852@t.com', '{"first_name":"Max"}'), (${U("853")}, 'zed853@t.com', '{"first_name":"Zed"}');
   update public.profiles set role = 'editor' where id = ${U("852")};
@@ -96,7 +100,7 @@ const docOf = (r) => { const i = r.out.indexOf("doc: "); if (i < 0) return null;
   const r = tx(`${RAISE} ${as("852")} ${accept(2)} ${owner} ${DOC}`);
   const d = docOf(r) || {};
   const okDoc = d.kind === "facts" && d.version === 2 && d.amount_cents === 50000 && Number(d.price) === 500 && d.title === "Wedding film" && d.client_name === "Eva" && d.freelancer_name === "Max Films"
-    && d.law_country === "DE" && d.language === "en" && d.payment_mode === "escrow" && d.deadline === "2026-12-01" && !!d.accepted_at && d.clauses_version && d.terms && typeof d.terms === "object";
+    && d.law_country === "DE" && d.language === "en" && d.payment_mode === "escrow" && d.deadline === DEADLINE && !!d.accepted_at && d.clauses_version && d.terms && typeof d.terms === "object";
   vuln(pick(r, "answer") !== "ok" || !okDoc,
     `A5 right after both accepted, what the Order keeps as agreed -> ${docOf(r) ? `${d.kind || "?"} format: version ${d.version}, €${d.price}, "${d.title}", ${d.client_name} and ${d.freelancer_name}, law ${d.law_country}, language ${d.language}, ${d.payment_mode}, deadline ${d.deadline}` : "nothing yet (the first browser to send a text decides it)"} (must be saved by the database, in the same step: version 2, €500, both names, the terms)`);
 }
