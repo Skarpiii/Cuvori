@@ -9,7 +9,8 @@ const env = (name) => String(process.env[name] || "").trim();
 // once: it is left out (ALLOWED_ORIGINS) or replaced by Cuvori's own address, and the admin page says which setting to
 // correct (SETTINGS_NOTES, which stripe-status gives a signed-in admin). What was typed, and the address read from it, is
 // never written to the log or shown anywhere: a key or password pasted into the wrong field must not travel further. Only
-// the setting's name is, and Cuvori's own address when that is used instead. That is also why SITE_URL, where Stripe sends
+// the setting's name is, Cuvori's own address when that is used instead, and Netlify's own address for the site (URL, which
+// Netlify sets and nobody can change) in the note that SITE_URL is not set. That is also why SITE_URL, where Stripe sends
 // people back, is used only when it is Cuvori's own address or a test address on a computer (check of 20 November 2026).
 export const SETTINGS_NOTES = [];
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
@@ -25,8 +26,10 @@ const LONGEST_ADDRESS = 2000;
 function originOf(value) {
   const typed = String(value || "").trim();
   // longer than any web address (a pasted file, a run of slashes): not an address, so nothing after this ever reads a long
-  // value. Netlify's documentation allows a setting at most 5,000 characters (since June 2026 there is no limit on all of them
-  // together); this keeps the start quick even if a longer one ever gets through (checks of 22 November 2026).
+  // value. Netlify's documentation allows a setting at most 5,000 characters; its limit of 4 KB on all of them together is
+  // only for functions in Lambda compatibility mode, which Cuvori's are not (they use "export default"; check of 3 December
+  // 2026: this said "since June 2026", a date the documentation does not give). This keeps the start quick even if a longer
+  // one ever gets through (checks of 22 November 2026).
   if (typed.length > LONGEST_ADDRESS) return null;
   // a line break, tab or other space inside (a paste that wrapped, two lines in one field): not one address. The address
   // reader would quietly drop line breaks and tabs and glue the rest into a made-up address Stripe would send clients to.
