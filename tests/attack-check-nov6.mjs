@@ -38,7 +38,7 @@
 // L12 a decision not on record, then a chargeback took part of the payment and sent the Order back to a dispute: the note
 //    still said the old decision "is then carried out" when decided again, though it no longer existed.
 // Run: node tests/attack-check-nov6.mjs  (TARGET=<folder> runs it against another copy of the payment code)
-import { DB, DBQ, STRIPE, V56, users, hooks, req, call, mk, reset, fns, pay, signed, uuid } from "./fn-harness.mjs";
+import { DB, DBQ, STRIPE, V56, users, hooks, req, call, mk, reset, fns, pay, signed, uuid, dayLater } from "./fn-harness.mjs";
 import { checkLines, reconcile, listed } from "./plan2-ledger.mjs";
 import fs from "node:fs";
 const out = [];
@@ -236,6 +236,9 @@ for (const [name, mkX] of PLANS) {
     const k = await cancel(c);
     down = false; hooks.stripe = null;
     const mid = row(c).status;
+    // the refund got a 500 (it may have gone through): Stripe hands back that answer for the kept key for a day, so the admin
+    // finishes it a day later (check of 4 December 2026)
+    dayLater();
     const r = await resolve(c, "refund", { note: "" });
     const rec = events(c, "decision");
     vuln(k.status === 200 || mid !== "resolving" || r.status !== 200 || row(c).status !== "refunded" || back(c) !== 10000 || rec.length !== 0,

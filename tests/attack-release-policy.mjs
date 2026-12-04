@@ -42,7 +42,7 @@
 //       payouts in time, leaves no Order half-way, and the next runs pay the rest, each once
 // Run: node tests/attack-release-policy.mjs   (TARGET=<another copy of the repo> runs it against that copy's functions; V56=off
 // runs it on today's database rules, without v56: then only the plan 1 lines apply)
-import { DB, STRIPE, V56, users, hooks, req, call, mk, reset, fns, pay, signed, stripeHandle, onlyDue, uuid } from "./fn-harness.mjs";
+import { DB, STRIPE, V56, users, hooks, req, call, mk, reset, fns, pay, signed, stripeHandle, onlyDue, uuid, dayLater } from "./fn-harness.mjs";
 import { checkLines, reconcile, listed } from "./plan2-ledger.mjs";
 const out = [];
 const vuln = (cond, m) => { const line = (cond ? "VULNERABLE " : "safe       ") + m; out.push(line); process.stdout.write(line + "\n"); };
@@ -204,11 +204,14 @@ await guard("R5", async () => {
   await hourly(); reset();
   const dest = (x) => tsOf(x).map(t => [t.destination, t.source_transaction === STRIPE.intents[x.stripe_payment_intent].latest_charge]);
   const first = { A: sent(A), B: sent(B), C: sent(C), O: sent(O) };
-  later(11); await hourly();
+  // B's payout got a 500 (it may have gone through): for a day Stripe hands back that answer for the kept key; a day later,
+  // nothing at Stripe, a new key pays it (check of 4 December 2026)
+  later(11); await hourly(); const soonB = sent(B);
+  dayLater(); later(11); await hourly();
   const p = [A, B, O].flatMap(x => ledgerProblems(x));
-  vuln(first.A !== 9500 || first.B !== 0 || first.C !== 10000 || first.O !== 9500 || dest(A)[0][0] !== "acct_1EditorAAAAAAAA" || dest(O)[0][0] !== "acct_1SecondBBBBBBBB" || !dest(A)[0][1] || !dest(C)[0][1] || !dest(O)[0][1]
+  vuln(soonB !== 0 || first.A !== 9500 || first.B !== 0 || first.C !== 10000 || first.O !== 9500 || dest(A)[0][0] !== "acct_1EditorAAAAAAAA" || dest(O)[0][0] !== "acct_1SecondBBBBBBBB" || !dest(A)[0][1] || !dest(C)[0][1] || !dest(O)[0][1]
        || sent(B) !== 9500 || tsOf(B).length !== 1 || p.length,
-    `R5 four Orders due (three of one freelancer), one failing at Stripe -> paid ${JSON.stringify(first)}, each to ${[dest(A), dest(O)].map(d => d[0] && d[0][0]).join(" / ")} from its own payment; the next run -> B ${sent(B)} in ${tsOf(B).length} payout (must be A 9500, B 0, C 10000, O 9500, the right accounts; then 9500 once)${report(p)}`);
+    `R5 four Orders due (three of one freelancer), one failing at Stripe -> paid ${JSON.stringify(first)}, each to ${[dest(A), dest(O)].map(d => d[0] && d[0][0]).join(" / ")} from its own payment; the next run -> B ${soonB}; a day later -> B ${sent(B)} in ${tsOf(B).length} payout (must be A 9500, B 0, C 10000, O 9500, the right accounts; then 9500 once)${report(p)}`);
 });
 
 // ---------- R6 parts and top-ups ----------
@@ -264,11 +267,12 @@ await guard("R8", async () => {
   const ra = await approve(b); reset(); const rb = await approve(b); later(11); await hourly();
   const c = mk1(); await fund(c); deliver(c); only(c);
   hooks.stripe = async (path, method) => (method === "POST" && path === "/transfers" ? [500, { error: { type: "api_error", message: "down" } }] : null);
-  const rc = await approve(c); reset(); later(11); await hourly();
+  const rc = await approve(c); reset(); later(11); await hourly(); const soonC = tsOf(c).length;   // within 24 hours: the same 500 for the kept key
+  dayLater(); later(11); await hourly();
   const locks = DB.money_keys.filter(k => [a, b, c].some(x => k.scope === `lock:${x.id}`)).length;
   const p = [...ledgerProblems(a), ...ledgerProblems(b)];
-  vuln(notReady !== 0 || sent(a) !== 9500 || tsOf(a).length !== 1 || tsOf(b).length !== 1 || sent(b) !== 9500 || cof(b).status !== "completed" || rc.status === 200 || tsOf(c).length !== 1 || sent(c) !== 10000 || locks || p.length,
-    `R8 account not ready -> ${notReady} paid, then ${sent(a)} in ${tsOf(a).length}; Stripe's answer lost (${ra.status}, again ${rb.status}) -> ${tsOf(b).length} payout of ${sent(b)}, ${cof(b).status}; Stripe down (${rc.status}) -> ${tsOf(c).length} payout of ${sent(c)}; locks left ${locks} (must be 0, 9500 in 1; 1 of 9500, completed; 1 of 10000; 0)${report(p)}`);
+  vuln(notReady !== 0 || sent(a) !== 9500 || tsOf(a).length !== 1 || tsOf(b).length !== 1 || sent(b) !== 9500 || cof(b).status !== "completed" || rc.status === 200 || soonC !== 0 || tsOf(c).length !== 1 || sent(c) !== 10000 || locks || p.length,
+    `R8 account not ready -> ${notReady} paid, then ${sent(a)} in ${tsOf(a).length}; Stripe's answer lost (${ra.status}, again ${rb.status}) -> ${tsOf(b).length} payout of ${sent(b)}, ${cof(b).status}; Stripe down (${rc.status}) -> within 24 hours ${soonC} payouts, a day later ${tsOf(c).length} payout of ${sent(c)}; locks left ${locks} (must be 0, 9500 in 1; 1 of 9500, completed; 1 of 10000; 0)${report(p)}`);
 });
 
 // ---------- R9 a bank chargeback is not the Order's own dispute ----------
@@ -310,6 +314,7 @@ for (const [plan, make, , paid] of PLANS) await guard(`R10 ${plan}`, async () =>
   await resolve(c, "split", { editor_percent: 60 }); reset();
   await dispute(c, ch, "needs_response"); await dispute(c, ch, "won");
   const again = await resolve(c, "release");
+  dayLater();                                         // its refund got a 500: Stripe hands back that answer for a day (check of 4 December 2026)
   later(11); await hourly(); later(61); await hourly();
   // the client approved, the transfer was refused (the account was not ready at Stripe); then a chargeback, won
   const d = make(); const fd = await fund(d); deliver(d); only(d); const chd = chargeOf(fd.payment_intent);
@@ -349,6 +354,7 @@ await guard("R12", async () => {
   const atOnce = rec.actor === users.adm.id && rec.data && rec.data.decision === "refund" && rec.data.note === NOTE && rec.data.refund_cents === 10000 && back(c) === 0;
   const told = DB.messages.some(m => m.body === `Cuvori decision: ${NOTE}` && m.conversation_id === c.conversation_id);
   const flagged = DB.user_flags.some(x => x.contract_id === c.id && x.kind === "dispute_lost" && x.user_id === users.ed.id);
+  dayLater();                                         // its refund got a 500: Stripe hands back that answer for a day (check of 4 December 2026)
   later(11); await hourly();
   const once = events(c).filter(e => e.event === "decision").length;
   // a stuck 'release' (the freelancer's Stripe account closed) replaced by a 'refund'
@@ -384,6 +390,7 @@ await guard("R13", async () => {
     await s.act(c); reset();
     if (!hit) continue;
     cases++;
+    if (mode === "500") dayLater();                   // a 500 may have gone through: its key is kept for a day (check of 4 December 2026)
     for (let i = 0; i < 3; i++) { await s.act(c).catch(() => null); later(11); await hourly(); later(60); }
     const p = ledgerProblems(c);
     if (sent(c) !== s.want[0] || back(c) !== s.want[1] || held(c) !== 0 || p.length) bad.push(`${name}/${mode}/${k}: sent ${sent(c)}, back ${back(c)}, held ${held(c)}${p.length ? ", " + p[0] : ""}`);

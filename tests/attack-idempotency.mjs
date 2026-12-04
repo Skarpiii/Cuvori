@@ -65,7 +65,9 @@ for (const [what, status, error, headers, keep, mismatch] of [
   ["a card decline (402)", 402, { type: "card_error", code: "card_declined", message: "Your card was declined." }, {}, false, false],
   ["too many requests (429)", 429, { type: "invalid_request_error", code: "rate_limit", message: "Too many requests" }, {}, false, false],
   ["Stripe's error, \"retry\" (500)", 500, { type: "api_error", message: "An unknown error occurred" }, { "Stripe-Should-Retry": "true" }, true, false],
-  ["Stripe's error, no retry (500)", 500, { type: "api_error", message: "An unknown error occurred" }, {}, false, false],
+  // a 500 may have gone through (Stripe's guide): the key is kept, a new one only after 24 hours (check of 4 December 2026,
+  // tests/attack-check-dec4.mjs K1; before, the key went after every 500)
+  ["Stripe's error, no retry (500)", 500, { type: "api_error", message: "An unknown error occurred" }, {}, true, false],
 ]) {
   const scope = `probe-other:${b.id}:${++n}`; const key = await lib.moneyKey(scope);
   once = (u, init) => (/\/v1\/refunds$/.test(u) && init.method === "POST" ? answer(status, error, headers) : null);

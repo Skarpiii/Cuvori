@@ -285,8 +285,13 @@ const chargeOf = (pi) => STRIPE.charges[STRIPE.intents[pi].latest_charge];
   const c = mk(); await fund(fx, c); c.status = "delivered";
   let n = 0; hook(async (path, method) => { if (path === "/transfers" && method === "POST" && n++ === 0) return [500, { error: { message: "An error occurred with our connection to Stripe.", type: "api_error" } }]; });
   const r1 = await call(fx.release, req("POST", "x", { token: "tok_cl", body: { contract_id: c.id } }));
+  // a 500 may have gone through (Stripe's guide): within 24 hours the same key is sent again and Stripe hands back the same
+  // answer; a day later, nothing at Stripe, a new key pays (check of 4 December 2026; before, the second click paid at once)
   const r2 = await call(fx.release, req("POST", "x", { token: "tok_cl", body: { contract_id: c.id } }));
-  vuln(r2.status !== 200 || moneyOut(c).transferred !== 10000 || c.status !== "completed", `B18 Stripe 500 on the transfer (${r1.status}) then retry (${r2.status}) -> transferred=${moneyOut(c).transferred}, status=${c.status}`);
+  const soon = { t: moneyOut(c).transferred, st: c.status };
+  for (const k of DB.money_keys.filter(k => k.scope.startsWith(`transfer:${c.id}:`))) k.created_at = new Date(Date.now() - 25 * 3600e3).toISOString();
+  const r3 = await call(fx.release, req("POST", "x", { token: "tok_cl", body: { contract_id: c.id } }));
+  vuln(soon.t !== 0 || r3.status !== 200 || moneyOut(c).transferred !== 10000 || c.status !== "completed", `B18 Stripe 500 on the transfer (${r1.status}) then retry (${r2.status}) -> transferred=${soon.t}, status=${soon.st}; a day later (${r3.status}) -> transferred=${moneyOut(c).transferred}, status=${c.status} (must: nothing within 24 hours, then paid once)`);
   reset();
   const c2 = mk(); await fund(fx, c2); c2.status = "delivered";
   let k = 0; hook(async (path, method) => { if (path === "/transfers" && method === "POST" && k++ === 0) { const e = new Error("The operation was aborted due to timeout"); e.name = "TimeoutError"; throw e; } });
@@ -320,7 +325,10 @@ const chargeOf = (pi) => STRIPE.charges[STRIPE.intents[pi].latest_charge];
   ms[1].status = "submitted"; const r3 = await call(fx.release, req("POST", "x", { token: "tok_cl", body: { contract_id: m.id, milestone_id: ms[1].id } }));
   reset();
   const st = ms[1].status; const r4 = await call(fx.autoRelease);
-  vuln(ms[1].status !== "released" || m.status !== "completed" || moneyOut(m).transferred !== 20000, `B20c milestone approve failed at Stripe (${r3.status}, milestone ${st}) -> hourly job: ${ms[1].status}, order=${m.status}, transferred=${moneyOut(m).transferred}`);
+  const soon = { s: ms[1].status, t: moneyOut(m).transferred };   // within 24 hours: Stripe hands back the same answer for the kept key (check of 4 December 2026)
+  for (const k of DB.money_keys.filter(k => k.scope.startsWith(`transfer:${m.id}:`))) k.created_at = new Date(Date.now() - 25 * 3600e3).toISOString();
+  onlyDue(m); await call(fx.autoRelease);
+  vuln(soon.s !== "approved" || soon.t !== 8000 || ms[1].status !== "released" || m.status !== "completed" || moneyOut(m).transferred !== 20000, `B20c milestone approve failed at Stripe (${r3.status}, milestone ${st}) -> hourly job within 24 hours: ${soon.s}, transferred=${soon.t}; a day later: ${ms[1].status}, order=${m.status}, transferred=${moneyOut(m).transferred}`);
   reset();
 }
 // ---------- B21: cancellations, refunds and their limits
