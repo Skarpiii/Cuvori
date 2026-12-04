@@ -1,5 +1,5 @@
 // Check of 3 December 2026. Lines 38–150 of netlify/lib/cuvori.mjs (the address settings, the keys, the webhook secrets),
-// and two mistakes in the tests and the notes.
+// and two mistakes in the tests and the notes; then lines 4–220 (O).
 // D  SUPABASE_URL whose name has an empty part (two dots in a row, a dot in front, only dots: "….supabase.co..",
 //    "https://.."): production's older code (13 October) would use it, but such a name reaches nothing (the computer's name
 //    lookup never asks for it), yet the admin page said production "would use this address and send it the secret database
@@ -14,6 +14,11 @@
 // L  history labels dated ahead of the calendar: written between 13 and 24 November, they said 14 November to 14 December
 //    (168 on pricing-v2, 170 on merge-ready, in 33 files; each now says the day its check was done, and CLAUDE.md has the
 //    table). A label names the day the check was done, so none may name a day that has not come yet.
+// O  two promises of lines 4–220 that no test held: with either one taken out of the code, all 106 parts of tests/run-all.sh
+//    still passed. SITE_URL, the page's own address, may always read the payment functions' answers without being listed in
+//    ALLOWED_ORIGINS (the list starts from it), also when it is Netlify's own address (SITE_URL not set) or a test address on
+//    a computer: without that, the page opened there could not pay or set up payouts. And an empty spot between two commas
+//    in ALLOWED_ORIGINS (", ,", a tab between them) is no entry, so the admin page gets no "not one web address" note for it.
 // Run: node tests/attack-check-dec3.mjs   (TARGET=<folder> checks another copy)
 import fs from "node:fs";
 import path from "node:path";
@@ -38,7 +43,15 @@ const CHILD = `
     const lib = await import(root + "/netlify/lib/cuvori.mjs");
     Object.assign(out, { supa: lib.SUPABASE_URL, mode: lib.STRIPE_MODE ?? null, hookOk: lib.WEBHOOK_SECRET_OK ?? null, notes: lib.SETTINGS_NOTES || [] });
     const st = (await import(root + "/netlify/functions/stripe-status.mjs")).default;
-    out.status = JSON.parse(await (await st(new Request("https://main--cuvori.netlify.app/.netlify/functions/stripe-status", { headers: { origin: "https://cuvori.io" } }))).text());
+    // which website may read the answer: the one asking (T_ORIGIN, cuvori.io unless said), the browser's "may I?" check from
+    // it, and a stranger's website
+    const ask = (method, origin) => st(new Request("https://main--cuvori.netlify.app/.netlify/functions/stripe-status", { method, headers: { origin } }));
+    const first = await ask("GET", process.env.T_ORIGIN || "https://cuvori.io");
+    out.allow = first.headers.get("access-control-allow-origin");
+    out.status = JSON.parse(await first.text());
+    out.preAllow = (await ask("OPTIONS", process.env.T_ORIGIN || "https://cuvori.io")).headers.get("access-control-allow-origin");
+    out.strangerAllow = (await ask("GET", "https://evil.example")).headers.get("access-control-allow-origin");
+    Object.assign(out, { site: lib.SITE_URL, origins: lib.ALLOWED_ORIGINS });
     if (process.env.T_STRIPE) { try { await lib.stripe("GET", "/balance"); } catch (e) { out.stripeError = String(e.message).slice(0, 300); } }
   } catch (e) { out.error = String(e && e.stack || e).slice(0, 400); }
   out.log = logs.join("\\n");
@@ -102,6 +115,28 @@ const shown = (r) => JSON.stringify([r.notes, r.status, r.stripeError]).includes
   vuln(second.some(([, ok, n, s]) => ok !== true || n !== 1 || s), `S2 STRIPE_CONNECT_WEBHOOK_SECRET in capitals (the first one right) -> ${second.map(([v, ok, n, s]) => `${v}: payouts by date ${ok ? "go on" : "wait"}, notes ${n}, secret shown ${s}`).join("; ")} (must have one note of its own; payouts by date go on)`);
   const right = load({ STRIPE_WEBHOOK_SECRET: "whsec_" + SECRET });
   vuln(right.hookOk !== true || (right.notes || []).some(n => /WEBHOOK_SECRET/.test(n)), `S3 a secret written as Stripe shows it (whsec_…) -> payouts by date ${right.hookOk ? "go on" : "wait"}, notes ${(right.notes || []).filter(n => /WEBHOOK_SECRET/.test(n)).length} (normal: go on, no note)`);
+}
+
+// ---------- O: the page's own address, and an empty spot in the list ----------
+{ // O1 SITE_URL alone (no ALLOWED_ORIGINS naming it): the page opened at that address may read the answers, nobody else may
+  const OWN = ["https://cuvori.io", "https://www.cuvori.io"];
+  const CASES = [["SITE_URL not set: Netlify's own address (URL) used", { SITE_URL: null }, "https://cuvori.netlify.app"],
+    ["SITE_URL not set, ALLOWED_ORIGINS adding another website", { SITE_URL: null, ALLOWED_ORIGINS: "https://partner.example" }, "https://cuvori.netlify.app"],
+    ["SITE_URL a test address on a computer", { SITE_URL: "http://localhost:8888" }, "http://localhost:8888"],
+    ["SITE_URL a test address written the short way", { SITE_URL: "localhost:8888" }, "http://localhost:8888"],
+    ["SITE_URL www.cuvori.io", { SITE_URL: "https://www.cuvori.io" }, "https://www.cuvori.io"]];
+  const got = CASES.map(([what, set, page]) => { const r = load({ ...set, T_ORIGIN: page });
+    return [what, page, r, !!r.error || r.site !== page || r.allow !== page || r.preAllow !== page || r.strangerAllow !== null || !OWN.every(o => (r.origins || []).includes(o))]; });
+  vuln(got.some(x => x[3]), `O1 SITE_URL alone, the page opened at that address -> ${got.map(([what, page, r, bad]) => `${what}: used ${r.site}, may read ${r.allow || "no"}, "may I?" ${r.preAllow || "no"}, a stranger ${r.strangerAllow || "no"}${bad ? " WRONG" : ""}`).join("; ")} (the page's own address must read the answers; a stranger never)`);
+}
+{ // O2 an empty spot between two commas in ALLOWED_ORIGINS: no entry, no note; a real wrong entry still gets its note
+  const BOTH = ["https://cuvori.io", "https://www.cuvori.io", "https://a.example", "https://b.example"];
+  const note = (r) => (r.notes || []).filter(n => n.startsWith("ALLOWED_ORIGINS has")).length;
+  const got = ["https://a.example, ,https://b.example", "https://a.example,\t,https://b.example", "https://a.example,  , ,https://b.example"].map(v => { const r = load({ ALLOWED_ORIGINS: v, T_ORIGIN: "https://b.example" });
+    return [v, r, !!r.error || JSON.stringify(r.origins) !== JSON.stringify(BOTH) || r.allow !== "https://b.example" || note(r) !== 0]; });
+  const wrong = load({ ALLOWED_ORIGINS: "https://a.example, x ,https://b.example" });
+  const wrongNoted = (wrong.notes || []).some(n => n.startsWith("ALLOWED_ORIGINS has 1 entry that is not one web address"));
+  vuln(got.some(x => x[2]) || !wrongNoted, `O2 an empty spot between two commas in ALLOWED_ORIGINS -> ${got.map(([v, r, bad]) => `${JSON.stringify(v)}: allowed ${JSON.stringify(r.origins)}, notes ${note(r)}${bad ? " WRONG" : ""}`).join("; ")}; "x" as an entry: note ${wrongNoted ? "yes" : "NO"} (empty spots: both websites allowed, no note; "x": its note)`);
 }
 
 // ---------- the test files: which files are tests, and their text (the test kit's files too) ----------
