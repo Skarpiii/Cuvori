@@ -23,7 +23,7 @@
 //    (D8a), pull-backs (D8b), second chargebacks to take over (D8c), re-payment lines (D8d), milestone payout lines (D8e),
 //    first payment lines (D8f), card fees charged by mistake under the new prices (D8g).
 // Run: node tests/attack-fixes-nov2-out.mjs  (TARGET=<folder> runs it against another copy of the payment code)
-import { DB, DBQ, STRIPE, V56, users, hooks, req, call, mk, reset, fns, pay, signed, uuid, fund, past } from "./fn-harness.mjs";
+import { DB, DBQ, STRIPE, V56, users, hooks, req, call, mk, reset, fns, pay, signed, uuid, fund, past, dayLater } from "./fn-harness.mjs";
 import { checkLines, reconcile, listed } from "./plan2-ledger.mjs";
 const out = [];
 const vuln = (cond, m) => out.push((cond ? "VULNERABLE " : "safe       ") + m);
@@ -183,16 +183,19 @@ for (const [name, mkX, plan] of PLANS) {
       `D3b [${name}] the same; the admin decides 'release' instead -> ${r2.status}: ${x.status}, the freelancer has ${sent(c)}, the client got back ${back(c)}, records ${rec.length} (naming the one it replaced: ${!!(rec[0] && rec[0].data.replaced)}), while unrecorded ${mid.status} / back ${mid.back} (must be 200, completed, ${must}, 0, 1, true, resolving, 0)`);
   });
   await guard(`D3c [${name}]`, async () => {
-    // the freelancer gives the Order back; Stripe does not answer the refund: the hourly run finishes it (not a decision)
+    // the freelancer gives the Order back; Stripe answers the refund with a 500: the hourly run finishes it (not a decision)
     const c = mkX(); await fund2(c); c.status = "delivered";
     let down = true;
     hooks.stripe = async (path, method) => (down && method === "POST" && path === "/refunds" ? [500, { error: { type: "api_error", message: "An unknown error occurred" } }] : null);
     const k = await cancel(c);
     down = false; hooks.stripe = null;
     const mid = row(c).status;
-    later(15); await hourly();
-    vuln(k.status === 200 || mid !== "resolving" || row(c).status !== "refunded" || back(c) !== 10000 || decisionNotes(c) !== 0,
-      `D3c [${name}] the freelancer gives the Order back, the refund fails at first (${k.status}, ${mid}); the hourly run: ${row(c).status}, the client got back ${back(c)}, decision note ${decisionNotes(c)} (must be refunded, 10000, 0)`);
+    // the refund got a 500 (it may have gone through): for a day Stripe hands back that answer for the kept key; then, nothing at
+    // Stripe, the hourly run refunds it with a new key (check of 4 December 2026; before, the next hourly run refunded it)
+    later(15); await hourly(); const soon = { status: row(c).status, back: back(c) };
+    dayLater(); later(15); await hourly();
+    vuln(k.status === 200 || mid !== "resolving" || soon.status !== "resolving" || soon.back !== 0 || row(c).status !== "refunded" || back(c) !== 10000 || decisionNotes(c) !== 0,
+      `D3c [${name}] the freelancer gives the Order back, the refund fails at first (${k.status}, ${mid}); the hourly run within 24 hours: ${soon.status}, back ${soon.back}; a day later: ${row(c).status}, the client got back ${back(c)}, decision note ${decisionNotes(c)} (must be resolving and 0, then refunded, 10000, 0)`);
   });
 }
 

@@ -35,7 +35,7 @@
 //    after an earlier won one; and each preview spent one of their 10 cancel tries a minute.
 // K12 the top-up line repair read "any 20" noted Orders, like the lists fixed in the morning.
 // Run: node tests/attack-check-nov2.mjs  (TARGET=<folder> runs it against another copy of the payment code)
-import { DB, DBQ, STRIPE, V56, users, hooks, req, call, mk, reset, fns, pay, signed, uuid, fund } from "./fn-harness.mjs";
+import { DB, DBQ, STRIPE, V56, users, hooks, req, call, mk, reset, fns, pay, signed, uuid, fund, dayLater } from "./fn-harness.mjs";
 import { checkLines, reconcile, listed } from "./plan2-ledger.mjs";
 const out = [];
 const vuln = (cond, m) => out.push((cond ? "VULNERABLE " : "safe       ") + m);
@@ -259,6 +259,9 @@ await guard("K5", async () => {
   const L = await late({ standalone: false, fee: 184 }, true);
   const got = () => STRIPE.refunds.filter(r => r.payment_intent === L.s.payment_intent).reduce((a, r) => a + r.amount, 0);
   let run = 0;
+  // its first refund got a 500 (it may have gone through): its key is kept, and Stripe hands back that answer for a day; a day
+  // later the 20 that never settle must still not hold it up (check of 4 December 2026)
+  dayLater();
   for (; run < 6 && !got(); run++) { later(60); await hourly(); }
   vuln(got() !== L.s.amount_total - 184,
     `K5 20 late payments whose refund can never go through, then a later client's late payment whose first refund failed (${L.w.status}): sent back ${got()} after ${run} hourly run(s) (must be ${L.s.amount_total - 184} within 6 runs)`);

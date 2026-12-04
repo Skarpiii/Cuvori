@@ -206,6 +206,7 @@ const inAnHour = async () => { const real = Date.now; Date.now = () => real() + 
   const c = await disputed(); let fail = true;
   hooks.stripe = async (path, method) => { if (fail && method === "POST" && path === "/transfers") { fail = false; return [500, { error: { message: "An error occurred with our connection to Stripe.", type: "api_error" } }]; } return null; };
   const r1 = await decide(c); hooks.stripe = null;
+  H.dayLater();                 // the payout got a 500: Stripe hands back that answer for a day (check of 4 December 2026)
   await inAnHour();
   const t1 = told(c);
   const r2 = await decide(c); const t2 = told(c);
@@ -358,6 +359,7 @@ const errOf = (r) => String((r.json || {}).error || "");
   const r0 = await call(fx.cancel, req("POST", "x", { token: "tok_ed", body: { contract_id: c.id, note: "I can't do this one, sorry." } })); hooks.stripe = null;
   const NOTE = "Finishing the freelancer's cancel: the client gets the money back.";
   const r = await call(fx.resolve, req("POST", "x", { token: "tok_adm", body: { contract_id: c.id, decision: "refund", note: NOTE } }));
+  H.dayLater();                 // the refund got a 500: Stripe hands back that answer for a day (check of 4 December 2026)
   await inAnHour();
   const sent = DB.messages.filter(m => m.conversation_id === c.conversation_id && String(m.body || "").includes(NOTE));
   const who = (id) => id === users.adm.id ? "the admin" : id === users.ed.id ? "the FREELANCER" : id === users.cl.id ? "the CLIENT" : String(id);
@@ -506,6 +508,9 @@ const lib = await import(ROOT + "/netlify/lib/cuvori.mjs");          // the same
     hooks.stripe = async (path, method) => { if (fail && method === "POST" && path === "/transfers") { fail = false; return [500, { error: { message: "An error occurred with our connection to Stripe.", type: "api_error" } }]; } return null; };
     await decide(c); hooks.stripe = null;
     const atFirst = told(c).msgs;
+    // its payout got a 500 (it may have gone through): Stripe hands back that answer for a day, so it is finished a day later
+    // (check of 4 December 2026)
+    H.dayLater();
     if (c.status === "resolving") await lib.settle({ ...c }, null, "resolved_release");      // finished without telling anyone
     const real = Date.now; Date.now = () => real() + days * 86400e3; try { await run(); } finally { Date.now = real; }
     return { status: c.status, paid: paid(c), atFirst, after: told(c).msgs };
