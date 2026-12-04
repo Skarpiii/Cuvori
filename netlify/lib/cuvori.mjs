@@ -1536,16 +1536,32 @@ export async function mirrorOutsideRefundV2(c, o) {
 }
 
 // ---- idempotency keys that survive retries ----
-// Keep the key after uncertain outcomes, including server errors. Only known rejections permit
-// a new attempt. Provider lookups are additional safeguards, not a guarantee of exactly-once execution.
-// Old unresolved attempts stop for reconciliation before Stripe can expire their keys.
-export async function moneyKey(scope) {
-  const row = await db.one("money_keys", `scope=eq.${q(scope)}&select=key`);
-  if (row && row.key) return row.key;
+// Every money request to Stripe carries a key kept per step (money_keys), so a second try of the step asks with the same key
+// and Stripe hands back what the first try did instead of doing it again. Stripe's guide (error handling; idempotent
+// requests) says the outcome of a 500 is unknown: it may have gone through. So the key is kept after a server error, as
+// after no answer at all, and a new key is used only once it is known what the first try did. A plain refusal (a 400, a
+// declined card, too many requests) is final: the next try gets a new key. Stripe keeps a key for at least 24 hours and
+// hands back the same answer for it, a 500 too, so a step that got a 500 waits until its key is 24 hours old (each try in
+// between gets that answer again). Every caller looks at Stripe first (the Order's transfers, its refunds, what is reversed
+// already), so a try finds what the first one did and records it; a key 24 hours old is never sent again: when the look
+// at Stripe found nothing, the first try never went through, and the try gets a new key (keyOf). A payment page or a
+// freelancer's Stripe account moves no money: after a server error its key goes at once, so the client can pay and the
+// freelancer set up payouts right away (freshAfterError). (Check of 4 December 2026: since 12 October the key went after
+// every 500 and the next try used a new key at once; the owner chose Stripe's way.)
+export const KEY_DAY_MS = 24 * 3600e3;
+async function keyOf(scope) {
+  const read = () => db.one("money_keys", `scope=eq.${q(scope)}&select=key,created_at`);
+  const row = await read();
+  if (row && row.key) {
+    const at = Date.parse(row.created_at || "");
+    if (!(Number.isFinite(at) && Date.now() - at >= KEY_DAY_MS)) return row.key;
+    await db.remove("money_keys", `scope=eq.${q(scope)}&key=eq.${q(row.key)}`);      // 24 hours old: never sent again
+  }
   const key = `${scope}:${crypto.randomUUID().slice(0, 12)}`;
   try { await db.insert("money_keys", { scope, key }); return key; }
-  catch (e) { const again = await db.one("money_keys", `scope=eq.${q(scope)}&select=key`); if (again && again.key) return again.key; throw e; }
+  catch (e) { const again = await read(); if (again && again.key) return again.key; throw e; }
 }
+export const moneyKey = (scope) => keyOf(scope);
 export const dropKey = (scope) => db.remove("money_keys", `scope=eq.${q(scope)}`).catch(() => {});
 // forgets the key only if it is still the given one: a newer key another request has just stored is never removed
 export const dropKeyIf = (scope, key) => (key ? db.remove("money_keys", `scope=eq.${q(scope)}&key=eq.${q(key)}`).catch(() => {}) : Promise.resolve());
@@ -1614,16 +1630,16 @@ export async function lockOrder(id, waitMs = LOCK_WAIT_MS) {
 }
 // Also used to make payment pages (stripe-checkout): one key per exact request, renewed after a definite Stripe failure.
 export async function moneyPost(scope, path, body, opts = {}) {
-  const key = await moneyKey(scope);
+  const key = await keyOf(scope);
   try { const out = await stripe("POST", path, body, { preview: !!opts.preview, idempotency: key }); out[IDEM_KEY] = key; return out; }
   catch (e) {
     if (e && typeof e === "object") e.idemKey = key;
-    // Keep the key only when the outcome is unknown (no answer, unreadable answer, Stripe says "retry with the
-    // same key", another request with this key is still running, or the key belongs to a different request). Any
-    // other answer is final for this key — including a 500, which Stripe saves and would replay for 24 h. The next
-    // attempt gets a fresh key; the Stripe-side lookups before every transfer, refund and reversal are what keep a
-    // fresh attempt from paying twice.
-    const unknown = e.network || e.outcomeUnknown || e.shouldRetry || aboutTheKey(e) || !e.status;
+    // The key stays while the outcome is unknown: no answer, an answer that can't be read, Stripe's "retry with the same
+    // key", a server error (500 and up: it may have gone through; not for a page or an account, freshAfterError), another
+    // request with this key still running, or the key used for a different request. Any other answer is final and the
+    // key goes.
+    const server = !!(e && Number.isInteger(e.status) && e.status >= 500) && !opts.freshAfterError;
+    const unknown = e.network || e.outcomeUnknown || e.shouldRetry || aboutTheKey(e) || !e.status || server;
     if (!unknown) await db.remove("money_keys", `scope=eq.${q(scope)}&key=eq.${q(key)}`).catch(() => {});
     throw e;
   }
@@ -2371,10 +2387,18 @@ export async function refundToClient(c, cents, opts = {}) {
     // stand for what this refund still has to give (check of 13 November 2026: a refund made from two payments, its first part
     // counted at a refund in the dashboard; the step, tried again, took that part for its own and the client got less)
     const lined = new Set(((await db.select("order_payments", `order_id=eq.${c.id}&kind=eq.refund&status=eq.succeeded&select=provider_ref`)) || []).flatMap(l => String(l.provider_ref || "").split(",")));
+    const failedLined = new Set(((await db.select("order_payments", `order_id=eq.${c.id}&kind=eq.refund_failed&status=eq.succeeded&select=provider_ref`)) || []).map(l => String(l.provider_ref || "")));
     for (const s of sources) {
       if (!isPi(s.pi)) continue;
-      const existing = ((await stripe("GET", "/refunds", { payment_intent: s.pi, limit: 50 })).data || []).filter(r => r.status !== "failed" && r.status !== "canceled" && !FEE_REFUND(r));
-      const mine = existing.filter(r => OURS(r) && !lined.has(r.id));
+      const all = ((await stripe("GET", "/refunds", { payment_intent: s.pi, limit: 50 })).data || []).filter(r => r && isStripeId(r.id));
+      const existing = all.filter(r => r.status !== "failed" && r.status !== "canceled" && !FEE_REFUND(r));
+      // This step's own refunds that failed at Stripe since, their "failed" notice handled (a refund_failed line: the Order
+      // says to give it back by hand) and named by no refund line yet: they still are this step's refund, given back and
+      // come back (failedBefore counts them out), never made again. Before, a step tried again (its counting had failed)
+      // refunded that part to the card a second time while the note still said to give it back by hand, so following the
+      // note paid it twice (check of 4 December 2026, tests/attack-check-dec4.mjs N1).
+      const backAgain = all.filter(r => ["failed", "canceled"].includes(r.status) && r.metadata && r.metadata.contract_id === c.id && !r.metadata.kind && !lined.has(r.id) && failedLined.has(r.id));
+      const mine = [...existing.filter(r => OURS(r) && !lined.has(r.id)), ...backAgain];
       s.outside = Math.min(existing.filter(r => !OURS(r)).reduce((a, r) => a + r.amount, 0), s.amount);
       s.counted = existing.filter(r => OURS(r) && lined.has(r.id)).reduce((a, r) => a + r.amount, 0);
       s.done = mine.reduce((a, r) => a + r.amount, 0);
