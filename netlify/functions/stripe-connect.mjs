@@ -22,7 +22,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 async function makeAccount(scope, params) {
   let waits = 0, fresh = false;
   for (;;) {
-    try { return await moneyPost(scope, "/accounts", params); }
+    try { return await moneyPost(scope, "/accounts", params, { freshAfterError: true }); }
     catch (e) {
       if (idemBusy(e) && waits < 10) { waits++; await sleep(400); continue; }
       if (!fresh && (idemMismatch(e) || (e && e.replayed && e.status >= 400))) { fresh = true; await dropKeyIf(scope, e.idemKey); continue; }

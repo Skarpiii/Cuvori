@@ -69,7 +69,8 @@ function stripeTitle(raw, room) {
   out = out.replace(/\s+/gu, " ").trim();
   return out.length <= room ? out : cut(out, Infinity, room - 1).trimEnd() + "…";
 }
-// Makes the page under the request's stored key (moneyPost).
+// Makes the page under the request's stored key (moneyPost). A page moves no money, so after a server error its key goes at
+// once and the client can pay right away (freshAfterError; money moves keep theirs for 24 hours, check of 4 December 2026).
 // - Two tabs clicking at the same moment: Stripe is still making the first tab's page and tells the second to wait. The
 //   second waits a moment and asks again with the same key, and gets that very page (for up to about 4 seconds).
 // - A failure Stripe repeats from its memory of the key (the database could not forget the key when that failure came,
@@ -79,7 +80,7 @@ function stripeTitle(raw, room) {
 async function makePage(scope, params, preview = false) {
   let waits = 0, fresh = false;
   for (;;) {
-    try { return await moneyPost(scope, "/checkout/sessions", params, { preview }); }
+    try { return await moneyPost(scope, "/checkout/sessions", params, { preview, freshAfterError: true }); }
     catch (e) {
       if (idemBusy(e) && waits < 10) { waits++; await sleep(400); continue; }
       if (!fresh && (idemMismatch(e) || (e && e.replayed && e.status >= 400))) { fresh = true; await dropKeyIf(scope, e.idemKey); continue; }
