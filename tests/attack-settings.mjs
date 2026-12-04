@@ -47,9 +47,9 @@
 // Check of 22 November 2026: A24 a very long setting (a pasted file, a long run of slashes): the step that works out whether an
 // address was "corrected" took time growing with the square of a run of slashes (120,000 slashes: 5 s before the payment
 // functions could answer; a million: over 5 minutes). Now an address setting longer than 2,000 characters is not an address,
-// and that step takes one pass. Check of 22 November 2026: Netlify's documentation allows a setting at most 5,000 characters (the
-// change of June 2026 removed only the limit on all of them together), where that step took about 0.02 s, so it never slowed
-// a start by seconds. A24c the code and SETUP.md say so: they said Netlify keeps settings of any size.
+// and that step takes one pass. Check of 22 November 2026: Netlify's documentation allows a setting at most 5,000 characters
+// (its 4 KB limit on all of them together is only for functions in Lambda compatibility mode), where that step took about
+// 0.02 s, so it never slowed a start by seconds. A24c the code and SETUP.md say so: they said Netlify keeps settings of any size.
 // Check of 23 November 2026: A25 the rule for a host name (HOST_OK) at each of its limits, through ALLOWED_ORIGINS, where it alone
 // decides whether an entry becomes an allowed website. It could be broken in any one of 10 ways (no 253 limit, parts of 64,
 // any sign in a part, no rule for the ending, a one-letter ending, digits in the ending, a name of one part, "_", "-" at the
@@ -413,7 +413,7 @@ const noted = (r, name) => Array.isArray(r.notes) && r.notes.some(n => n.include
     vuln(!works(r) || got !== said, `A24b ${name} = ${JSON.stringify(v)} -> "corrected it" note: ${got ? "yes" : "no"} (must be ${said ? "yes" : "no"})`);
   }
   // A24c (check of 22 November 2026) what the code and SETUP.md say about long settings: Netlify's documentation allows a setting at
-  // most 5,000 characters (the change of June 2026 removed only the limit on all settings together), and at that length the old
+  // most 5,000 characters (its 4 KB limit on all settings together is only for Lambda compatibility mode), and at that length the old
   // step took about 0.02 s. They said Netlify keeps settings of any size, and that a long run of slashes slowed every start of
   // the payment functions by seconds or minutes. (Only these words are checked: a text saying the same in other words passes.)
   const fs = await import("node:fs");
