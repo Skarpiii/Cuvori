@@ -1546,8 +1546,12 @@ export async function mirrorOutsideRefundV2(c, o) {
 // already), so a try finds what the first one did and records it; a key 24 hours old is never sent again: when the look
 // at Stripe found nothing, the first try never went through, and the try gets a new key (keyOf). A payment page or a
 // freelancer's Stripe account moves no money: after a server error its key goes at once, so the client can pay and the
-// freelancer set up payouts right away (freshAfterError). (Check of 4 December 2026: since 12 October the key went after
-// every 500 and the next try used a new key at once; the owner chose Stripe's way.)
+// freelancer set up payouts right away (freshAfterError). A client's card hold gets the same: Stripe charges a hold only
+// while it waits to be charged and lets it go only once, and Cuvori asks Stripe what the hold is before either (chargeHold,
+// releaseHold), so a fresh try can never charge it or let it go twice; kept for a day, the key kept the client's payment from
+// being recorded, and a cancel or a decision from going through while the money stayed held on the card (check of 5
+// December 2026, tests/attack-check-dec5.mjs). (Check of 4 December 2026: since 12 October the key went after every 500 and
+// the next try used a new key at once; the owner chose Stripe's way.)
 export const KEY_DAY_MS = 24 * 3600e3;
 async function keyOf(scope) {
   const read = () => db.one("money_keys", `scope=eq.${q(scope)}&select=key,created_at`);
@@ -1635,9 +1639,9 @@ export async function moneyPost(scope, path, body, opts = {}) {
   catch (e) {
     if (e && typeof e === "object") e.idemKey = key;
     // The key stays while the outcome is unknown: no answer, an answer that can't be read, Stripe's "retry with the same
-    // key", a server error (500 and up: it may have gone through; not for a page or an account, freshAfterError), another
-    // request with this key still running, or the key used for a different request. Any other answer is final and the
-    // key goes.
+    // key", a server error (500 and up: it may have gone through; not for a page, an account or a card hold:
+    // freshAfterError), another request with this key still running, or the key used for a different request. Any other
+    // answer is final and the key goes.
     const server = !!(e && Number.isInteger(e.status) && e.status >= 500) && !opts.freshAfterError;
     const unknown = e.network || e.outcomeUnknown || e.shouldRetry || aboutTheKey(e) || !e.status || server;
     if (!unknown) await db.remove("money_keys", `scope=eq.${q(scope)}&key=eq.${q(key)}`).catch(() => {});
@@ -3777,7 +3781,8 @@ async function holdReleasedEvent(s) {
 }
 async function releaseHold(s, why) {
   console.error("releasing a hold that cannot fund an order", s.id, why);
-  try { await moneyPost(`release:${s.payment_intent}`, `/payment_intents/${s.payment_intent}/cancel`, { cancellation_reason: "abandoned" }); }
+  // (a hold is let go only once at Stripe: after a server error the next try gets a fresh key at once, freshAfterError)
+  try { await moneyPost(`release:${s.payment_intent}`, `/payment_intents/${s.payment_intent}/cancel`, { cancellation_reason: "abandoned" }, { freshAfterError: true }); }
   catch (e) { const now = await holdState(s.payment_intent); if (now === "charged") return "charged"; if (now !== "released") throw e; }
   await holdReleasedEvent(s);
   return "released";
@@ -3814,7 +3819,9 @@ async function chargeHold(s) {
       console.error("a card Stripe cannot hold apart: the hold still asks for it", s.payment_intent, card && card.brand, e.message);
     }
   }
-  try { await moneyPost(`capture:${s.payment_intent}`, `/payment_intents/${s.payment_intent}/capture`, {}, { preview: !!fs }); }
+  // (a hold is charged only once at Stripe, and only while it waits: after a server error the next try gets a fresh key at
+  // once, freshAfterError; it looks at the hold first, above, so one charged meanwhile is recorded, never charged again)
+  try { await moneyPost(`capture:${s.payment_intent}`, `/payment_intents/${s.payment_intent}/capture`, {}, { preview: !!fs, freshAfterError: true }); }
   catch (e) {
     const now = await holdState(s.payment_intent); if (now) return now;
     if (fs && e.status === 400 && /alloc/i.test(String(e.message))) return releaseHold(s, "Stripe would not charge this card with the payment held apart");
