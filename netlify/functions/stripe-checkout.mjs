@@ -70,7 +70,8 @@ function stripeTitle(raw, room) {
   return out.length <= room ? out : cut(out, Infinity, room - 1).trimEnd() + "…";
 }
 // Makes the page under the request's stored key (moneyPost). A page moves no money, so after a server error its key goes at
-// once and the client can pay right away (freshAfterError; money moves keep theirs for 24 hours, check of 4 December 2026).
+// once and the client can pay right away (freshAfterError, as for charging or letting go a card hold; payouts, refunds and
+// pull-backs keep theirs for 24 hours: checks of 4 and 5 December 2026).
 // - Two tabs clicking at the same moment: Stripe is still making the first tab's page and tells the second to wait. The
 //   second waits a moment and asks again with the same key, and gets that very page (for up to about 4 seconds).
 // - A failure Stripe repeats from its memory of the key (the database could not forget the key when that failure came,
