@@ -4,7 +4,7 @@
 // exactly once even when things are delivered twice, fail half-way, or the provider's fee is not known yet. Since schema
 // v50 the page has a third line, Stripe's payout fees, which Cuvori keeps (it pays Stripe's monthly Connect bill): the card
 // fee is what is charged above the price and that line, and the balance holds the price plus that line.
-import { DB, STRIPE, hooks, req, signed, call, mk, moneyOut, reset, fns, fund, pay, past, dayLater } from "./fn-harness.mjs";
+import { DB, STRIPE, hooks, req, signed, call, mk, moneyOut, reset, fns, fund, pay, past } from "./fn-harness.mjs";
 const out = [];
 const vuln = (cond, m) => out.push((cond ? "VULNERABLE " : "safe       ") + m);
 const info = (m) => out.push("info       " + m);
@@ -307,15 +307,14 @@ const connectOf = (s) => Number(s.metadata && s.metadata.connect_cents || 0);
     vuln(w.status !== 200 || k.status !== 200 || STRIPE.intents[s.payment_intent].status !== "succeeded" || rows.length !== 1 || c.funded_cents !== 10000,
       `F15 webhook and page check together -> ${w.status}/${k.status} (${k.json && k.json.result}), payment ${STRIPE.intents[s.payment_intent].status}, fund rows ${rows.length} (must be 1), funded ${c.funded_cents}`); }
   // the charge fails at Stripe for a moment: nothing is recorded, Stripe is asked to send it again, and the retry charges it
+  // (a hold is charged only once at Stripe, so the retry gets a fresh key at once; check of 5 December 2026: update 64 made it
+  // wait a day, tests/attack-check-dec5.mjs H1)
   { const c = mk({ amount_cents: 10000 }); await checkout(c); const s = pay(c.stripe_checkout_id);
     hooks.stripe = async (path, method) => (method === "POST" && /\/capture$/.test(path)) ? [500, { error: { message: "An error occurred with our connection to Stripe.", type: "api_error" } }] : null;
     const w1 = await webhook(s); hooks.stripe = null; const mid = { payment: STRIPE.intents[s.payment_intent].status, order: c.status };
-    // within 24 hours Stripe hands back the same 500 for the kept key (it may have gone through); a day later, still a hold
-    // at Stripe, a new key charges it (check of 4 December 2026; before, the retry charged it at once)
-    const w2 = await webhook(s); const mid2 = { payment: STRIPE.intents[s.payment_intent].status, order: c.status };
-    dayLater(); const w3 = await webhook(s);
-    vuln(w1.status === 200 || mid.payment !== "requires_capture" || mid.order !== "accepted" || w2.status === 200 || mid2.payment !== "requires_capture" || mid2.order !== "accepted" || w3.status !== 200 || STRIPE.intents[s.payment_intent].status !== "succeeded" || c.status !== "funded",
-      `F15 the charge fails once -> first ${w1.status} ${JSON.stringify(mid)} (must fail, still a hold, Order unpaid), retry within 24 hours ${w2.status} ${JSON.stringify(mid2)} (the same), a day later ${w3.status}: payment ${STRIPE.intents[s.payment_intent].status}, Order ${c.status}`); }
+    const w2 = await webhook(s);
+    vuln(w1.status === 200 || mid.payment !== "requires_capture" || mid.order !== "accepted" || w2.status !== 200 || STRIPE.intents[s.payment_intent].status !== "succeeded" || c.status !== "funded",
+      `F15 the charge fails once -> first ${w1.status} ${JSON.stringify(mid)} (must fail, still a hold, Order unpaid), retry ${w2.status}: payment ${STRIPE.intents[s.payment_intent].status}, Order ${c.status}`); }
   // the admin decides while a new €50 hold is waiting: the hold is released, the decision goes ahead on the €100 held
   { const c = mk({ amount_cents: 10000 }); await fund(fx, c); Object.assign(c, { amount_cents: 15000, price: 150, status: "delivered" }); await checkout(c); const s = pay(c.stripe_checkout_id); c.status = "disputed";
     const r = await call(fx.resolve, req("POST", "x", { token: "tok_adm", body: { contract_id: c.id, decision: "refund" } }));
