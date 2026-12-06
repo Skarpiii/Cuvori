@@ -1387,7 +1387,13 @@ export async function mirrorOutsideRefund(c, o) {
   if (cents <= 0) return;
   const funds = (await db.select("order_payments", `order_id=eq.${c.id}&kind=eq.fund&status=eq.succeeded&select=provider_ref,amount_cents`)) || [];
   const thisFund = funds.find(f => f.provider_ref === o.payment_intent);
-  const orderMoney = Math.min(cents, thisFund ? thisFund.amount_cents : (nz(c.funded_cents) || centsOf(c) || cents));   // the Order money in it (the rest was the processing fee)
+  // The Order money in it (the rest was the processing fee): what the payment brought in, less what Cuvori's own refunds of
+  // the Order gave back of it before (a cancel's or a decision's; never the card-fee surplus or a late payment's refund, which
+  // were no Order money), as the new prices' copy does (room). Taken from the whole payment, the card fee Cuvori had kept was
+  // counted as money that went out twice: after a 'split', 54.19 where 50.00 had, and after a full refund the card fee alone,
+  // refunded in the dashboard, was said to have gone out twice (second check of 5 December 2026, tests/attack-check-dec5b.mjs)
+  const ownBack = listed.filter(r => OURS(r) && !FEE_REFUND(r) && r.metadata.kind !== "late_payment").reduce((a, r) => a + nz(r.amount), 0);
+  const orderMoney = Math.min(cents, Math.max((thisFund ? thisFund.amount_cents : (nz(c.funded_cents) || centsOf(c) || cents)) - ownBack, 0));
   // what earlier events for this payment already put in the books: their lines (rows from before this version carry the
   // charge id in provider_ref). The lines are written FIRST and are what says a refund is in the books: when the counter
   // was raised first, a lost answer or a line that failed to save made the next event for the payment count the same
@@ -1466,7 +1472,7 @@ export async function mirrorOutsideRefund(c, o) {
 // whole; what of it the Order counts is what it still held, said on the line ("dashboard_refund counted <cents>" when that
 // is less: the rest had already been paid out to the freelancer, so money went out twice). The Order's refund total then
 // follows its lines. A refund mirrored before has its line, so a notice Stripe sends again counts nothing twice. Today's
-// prices keep their own copy (stripe-webhook.mjs).
+// prices keep their own copy (mirrorOutsideRefund, above).
 export async function mirrorOutsideRefundV2(c, o) {
   const all = (((await stripe("GET", "/refunds", { payment_intent: o.payment_intent, limit: 100 })).data) || []).filter(r => r && isStripeId(r.id));
   if (!all.length) { const e = new Error(`refund on ${o.payment_intent}: Stripe lists no refund yet`); e.outcomeUnknown = true; throw e; }   // the event fails: Stripe sends it again
@@ -2940,7 +2946,7 @@ async function noteUncounted(c, e, where) {
 async function mustNoteUncounted(c, e, where) {
   if (!(await noteUncounted(c, e, where))) { const x = new Error(`the note about payouts not in the books of order ${c.id} could not be saved`); x.outcomeUnknown = true; throw x; }
 }
-// ---- a refund made in the Stripe dashboard: what both price plans' copies do first (stripe-webhook.mjs, mirrorOutsideRefundV2) ----
+// ---- a refund made in the Stripe dashboard: what both price plans' copies do first (mirrorOutsideRefund, mirrorOutsideRefundV2) ----
 // Every payout Stripe made for the Order that its books don't show is counted before the refund is mirrored, the one of a
 // payout or decision under way included (as at a chargeback): otherwise the refund was taken for money the Order still held.
 // A part's payout whose answer was lost, then the whole payment refunded in the dashboard: the Order closed as refunded
@@ -3103,19 +3109,27 @@ async function settleLocked(c0, actor, ev) {
   // settlement (transfer made, refund refused) leaves books that are right, and a later decision or chargeback
   // works from them. A move whose id is on the row but not in the ledger (recorded by an older version) is counted now.
   let transferId = c.stripe_transfer_id, refundId = c.stripe_refund_id;
-  const rows = (await db.select("order_payments", `order_id=eq.${c.id}&status=eq.succeeded&select=kind,provider_ref,amount_cents`)) || [];
+  const rows = (await db.select("order_payments", `order_id=eq.${c.id}&status=eq.succeeded&select=kind,provider_ref,amount_cents,note`)) || [];
   const sumOf = (kind) => rows.filter(r => r.kind === kind).reduce((a, r) => a + r.amount_cents, 0);
   const inLedger = (kind, ref) => !!ref && rows.some(r => r.kind === kind && r.provider_ref === String(ref).slice(0, 200));
   // a move is counted when its ledger line exists — or when the counter is already ahead of the ledger by at least
   // its amount (counter written, line lost): then only the line is missing. Anything else on the row is counted now.
+  // A refund that failed at Stripe comes off both sides, as in every other count of the lines against the total: what the
+  // total gave back of a refund on the lines that failed (failedBackOf), and the part of this step's own refund that had
+  // failed before it was counted (failedBefore: the count left it out). Left out here, a refund of 60.00 whose 25.00 had
+  // failed (counted as 35.00), or a decision's refund after a refund that failed, was never seen as counted: the step went
+  // on with only what was still held, its line and its history said 25.00 or 0.00 where 60.00 was decided (second check of
+  // 5 December 2026, tests/attack-check-dec5b.mjs)
   const line = async (kind, cents, ref) => db.insert("order_payments", { order_id: c.id, provider: "stripe", status: "succeeded", kind, amount_cents: cents, provider_ref: String(ref).slice(0, 200), note: ev }).catch(e => console.error("ledger", e.message));
-  const gapE = nz(c.released_cents) - (sumOf("release") - sumOf("reversal")), gapR = nz(c.refunded_cents) - sumOf("refund") - sumOf("chargeback");
+  const counts = rows.filter(r => r.note !== "dashboard_refund_paid_out");
+  const gapE = nz(c.released_cents) - (sumOf("release") - sumOf("reversal")),
+    gapR = nz(c.refunded_cents) - (counts.filter(r => r.kind === "refund" || r.kind === "chargeback").reduce((a, r) => a + countedOf(r), 0) - failedBackOf(counts));
   let doneT = inLedger("release", transferId), doneR = inLedger("refund", refundId);
   // (what of this step's refund was counted before it was finished, at a chargeback or a refund in the dashboard, is done:
   // earlyRefunded. The step's own refund is the rest)
   const early = Math.min(await earlyRefunded(c), refundCents), ownR = refundCents - early;
   if (!doneT && transferId && editorCents > 0 && gapE >= editorCents) { await line("release", editorCents, transferId); doneT = true; }
-  if (!doneR && refundId && ownR > 0 && gapR >= ownR) { await line("refund", ownR, refundId); doneR = true; }
+  if (!doneR && refundId && ownR > 0 && gapR >= ownR - await failedBefore(c, refundId, ownR)) { await line("refund", ownR, refundId); doneR = true; }
   // every payout at Stripe the books don't show is counted and written down before anything moves (countUnbookedP1)
   const ts0 = await transfersOf(c);
   c = await countUnbookedP1(c, rows, ts0, ev);
