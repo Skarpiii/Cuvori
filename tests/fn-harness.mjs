@@ -22,6 +22,7 @@ export const STRIPE = { platform: "acct_1CuvoriPlatformAA", sessions: {}, charge
 // refuses the preview's parameters. A test sets { access: true, ... } (see fsReset). Every Stripe request's version is
 // kept in STRIPE.versions, so a test can see which requests carried the preview version.
 STRIPE.fs = null; STRIPE.versions = [];
+STRIPE.events = []; STRIPE.eventsAsked = [];
 export const FS_HEADER = "2026-10-28.preview; allocated_funds_preview=v1";
 export function fsReset(opts = {}) {
   STRIPE.fs = { access: true, unsupported: "plain", wonTo: "payments", sweepLocked: false, checkoutRefuses: false, feeSubtracts: false, ...opts };
@@ -236,6 +237,17 @@ export function stripeHandle(path, method, p, h = {}) {
   if (path === "/accounts" && method === "POST") { const id = rid("acct"); STRIPE.accounts[id] = { id, payouts_enabled: false, charges_enabled: false, requirements: { currently_due: ["external_account"] }, metadata: { cuvori_user: p.get("metadata[cuvori_user]") } }; return [200, STRIPE.accounts[id]]; }
   if (seg[1] === "accounts" && method === "GET") return STRIPE.accounts[seg[2]] ? [200, STRIPE.accounts[seg[2]]] : err(404, "No such account: " + seg[2], "resource_missing");
   if (path === "/transfers" && method === "GET") return [200, { data: STRIPE.transfers.filter(t => t.transfer_group === p.get("transfer_group")) }];
+  // Stripe's list of events (List all events): delivery_success=false gives those not yet delivered to every destination
+  // (pending_webhooks above 0), and types[…], created[gte] / created[lte] and limit are read as Stripe reads them. A test puts
+  // the events in STRIPE.events; every query is kept in STRIPE.eventsAsked (check of 6 December 2026)
+  if (path === "/events" && method === "GET") {
+    STRIPE.eventsAsked.push(p.toString());
+    const types = [...p.keys()].filter(k => /^types\[\d*\]$/.test(k)).map(k => p.get(k)), gte = p.get("created[gte]"), lte = p.get("created[lte]"), ds = p.get("delivery_success");
+    const list = STRIPE.events.filter(e => (!types.length || types.includes(e.type)) && (gte == null || e.created >= +gte) && (lte == null || e.created <= +lte)
+      && (ds == null || (ds === "false" ? e.pending_webhooks > 0 : !(e.pending_webhooks > 0)))).sort((a, b) => b.created - a.created);
+    const limit = Math.min(Math.max(+p.get("limit") || 10, 1), 100);
+    return [200, { object: "list", data: list.slice(0, limit).map(e => ({ object: "event", ...e })), has_more: list.length > limit }];
+  }
   if (path === "/refunds" && method === "GET") return [200, { data: STRIPE.refunds.filter(r => r.payment_intent === p.get("payment_intent")) }];
   if (seg[1] === "checkout" && seg[2] === "sessions" && seg[4] === "expire") { const s = STRIPE.sessions[seg[3]]; if (!s) return err(404, "No such checkout.session", "resource_missing"); if (s.status !== "open") return err(400, "Only Checkout Sessions with a status in [\"open\"] can be expired."); s.status = "expired"; return [200, s]; }   // like Stripe: a paid page cannot be expired
   if (seg[1] === "checkout" && seg[2] === "sessions" && seg[3] && method === "GET") return STRIPE.sessions[seg[3]] ? [200, STRIPE.sessions[seg[3]]] : err(404, "No such checkout.session", "resource_missing");
