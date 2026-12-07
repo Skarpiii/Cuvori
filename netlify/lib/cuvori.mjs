@@ -594,6 +594,54 @@ export function verifyWebhook(rawBody, sigHeader, secret = WEBHOOK_SECRET, toler
   return JSON.parse(rawBody);
 }
 
+// ---- Stripe's notices that never reached Cuvori (check of 6 December 2026) ----
+// STRIPE_WEBHOOK_SECRET in Netlify can be a real signing secret and still the wrong one: the test destination's, or an old
+// one after the destination was made again. Every notice is then refused (its signature does not fit) and nothing said so:
+// a chargeback, or a refund made in the Stripe dashboard, never reached its Order, and the hourly run paid the Order out on
+// its date (WEBHOOK_SECRET_OK holds that back only for a secret that can't be one). Each notice about Cuvori's own account
+// is written down when it arrives (noticeArrived, kept 4 days), and the hourly run asks Stripe which of its events did not
+// get through (noticesNotReceived): while some never reached Cuvori, nothing is paid out on a date, and the admin page says
+// so (noticesMissedNote). The kinds looked for are the seven Cuvori's destination is set up to receive (SETUP.md, Part 5,
+// step 4); the webhook handles a few more if they come.
+export const NOTICE_KINDS = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "charge.refunded", "charge.dispute.created", "charge.dispute.funds_withdrawn", "charge.dispute.closed", "charge.refund.updated"];
+const NOTICE_KEEP_MS = 4 * 86400e3;
+const NOTICE_SCOPE = "notice-", MISSED_SCOPE = "hourly:notices_missed";
+// A notice signed with Cuvori's secret about Cuvori's own account, written down before anything is done with it. Never fails
+// the notice: one not written down is looked at only if Stripe also says it was not delivered.
+export const noticeArrived = (event) => (event && isStripeId(event.id)
+  ? db.insert("money_keys", { scope: NOTICE_SCOPE + event.id, key: String(event.type || "").slice(0, 100) }).then(() => {}, () => {}) : Promise.resolve());
+// Stripe's events of those kinds from the last 3 days (as long as Stripe keeps trying in live mode) and older than 20 minutes
+// (one on its way is not missing) that it lists as not delivered to every destination (delivery_success=false: "still
+// pending or have failed all delivery attempts"), and that never arrived: the notices Cuvori missed. One that arrived and that
+// another destination did not get changes nothing. { count, oldest } (oldest: Stripe's time of the oldest, in seconds);
+// Stripe or the database not answering is thrown.
+export async function noticesNotReceived(at = Date.now()) {
+  const s = Math.floor(at / 1000);
+  const list = await stripe("GET", "/events", { delivery_success: false, types: NOTICE_KINDS, created: { gte: s - 3 * 86400, lte: s - 20 * 60 }, limit: 100 });
+  const evs = ((list && list.data) || []).filter(e => e && isStripeId(e.id) && NOTICE_KINDS.includes(e.type) && !e.account);
+  if (!evs.length) return { count: 0, oldest: null };
+  const seen = new Set(((await db.select("money_keys", `scope=in.(${evs.map(e => q(NOTICE_SCOPE + e.id)).join(",")})&select=scope`)) || []).map(r => r.scope));
+  const missed = evs.filter(e => !seen.has(NOTICE_SCOPE + e.id));
+  return { count: missed.length, oldest: missed.length ? Math.min(...missed.map(e => (Number.isSafeInteger(e.created) ? e.created : s))) : null };
+}
+// What the hourly run last found, kept while notices are missing: a run that can't ask Stripe holds back the payouts on a date
+// still, and the admin page reads it (stripe-status, for an admin only). Stripe's ids are never in it: a count and a time.
+export async function noticesMissedSeen() {
+  const r = await db.one("money_keys", `scope=eq.${q(MISSED_SCOPE)}&select=key`);
+  try { const m = r ? JSON.parse(r.key) : null; return m && Number.isSafeInteger(m.count) && m.count > 0 && Number.isSafeInteger(m.oldest) ? m : null; } catch { return null; }
+}
+export async function noticesMissedSave(m) {
+  await db.remove("money_keys", `scope=eq.${q(MISSED_SCOPE)}`);
+  if (m && m.count > 0) await db.insert("money_keys", { scope: MISSED_SCOPE, key: JSON.stringify({ count: m.count, oldest: m.oldest }) });
+}
+// the notes of arrived notices older than 4 days go (the 3 days looked at, and some); the hourly run's own note is not one
+export const noticesForget = () => db.remove("money_keys", `scope=like.${q(NOTICE_SCOPE)}*&created_at=lt.${q(new Date(Date.now() - NOTICE_KEEP_MS).toISOString())}`);
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const utcTime = (secs) => { const d = new Date(secs * 1000); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC`; };
+export const missedText = (m) => `Stripe's notices are not reaching Cuvori: ${m.count}${m.count >= 100 ? " or more" : ""} since ${utcTime(m.oldest)} (payments, refunds, chargebacks) did not get through, so automatic payouts wait. Most likely STRIPE_WEBHOOK_SECRET in Netlify is not the webhook destination's own signing secret (the test one, or an old one): correct it, rebuild main, then resend the failed ones in Stripe (Workbench → Webhooks → the destination).`;
+// for the admin page (stripe-status): the hourly run's finding, first among the notes so it is never cut off
+export const noticesMissedNote = async () => { const m = await noticesMissedSeen().catch(() => null); return m ? [missedText(m)] : []; };
+
 // ---- Supabase REST with the service role ----
 // The Supabase key is one word too (sb_secret_… or, for the older service key, a JWT: letters, digits, "_", "-" and
 // dots). One with anything else in it is never sent, for the same reason as the Stripe key: Node's error text for it holds
