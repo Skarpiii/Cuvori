@@ -2,7 +2,7 @@
 // Releases whole Orders and single milestones whose review window has passed with no answer, finishes
 // releases and decisions that failed at the provider earlier (money settling, account not ready), and
 // expires stale job posts. Everything it does is idempotent; running it twice changes nothing.
-import { escrowEnabled, WEBHOOK_SECRET_OK, sweepHeldApart, announceDecision, tellDecisions, markCountedParts, INQUIRY_HEAD, db, stripe, isSession, applyPaidSession, settle, releaseMilestone, json, heldCents, owedCents, MIN_TOPUP_CENTS, isBanned, orderPayoutAccount, accountReady, chargebackOpen, inquiryOpen, inquiryStillOpen, repayWon, coverChargeback, nextChargeback, OTHER_CB, hasNote, acctCols, settleFee, closeCheckout, moneyUnchanged, repairFirstLines, repairTopupLines, repairPayoutLines, retryLateRefunds, repairPlan2Lines, recordPlan2Fees, retryStates, retryDue, retryTries, retryLater, retryDone, FEE_WAIT_MS, noteFeeUnknown, retryOrder, RETRY_READ, decisionMissing, closeEmptyOrders, takeoverUnfinished, noteShortPart, outsideRefundsCounted, payoutWaits } from "../lib/cuvori.mjs";
+import { escrowEnabled, WEBHOOK_SECRET_OK, sweepHeldApart, announceDecision, tellDecisions, markCountedParts, INQUIRY_HEAD, db, stripe, isSession, applyPaidSession, settle, releaseMilestone, json, heldCents, owedCents, MIN_TOPUP_CENTS, isBanned, orderPayoutAccount, accountReady, chargebackOpen, inquiryOpen, inquiryStillOpen, repayWon, coverChargeback, nextChargeback, OTHER_CB, hasNote, acctCols, settleFee, closeCheckout, moneyUnchanged, repairFirstLines, repairTopupLines, repairPayoutLines, retryLateRefunds, repairPlan2Lines, recordPlan2Fees, retryStates, retryDue, retryTries, retryLater, retryDone, FEE_WAIT_MS, noteFeeUnknown, retryOrder, RETRY_READ, decisionMissing, closeEmptyOrders, takeoverUnfinished, noteShortPart, outsideRefundsCounted, payoutWaits, noticesNotReceived, noticesMissedSeen, noticesMissedSave, noticesForget, missedText } from "../lib/cuvori.mjs";
 
 export const config = { schedule: "@hourly" };
 const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
@@ -105,8 +105,20 @@ export default async () => {
   let expired = 0;
   try { expired = Number(await db.rpc("expire_jobs", {})) || 0; } catch (e) { console.error("expire_jobs failed", e.message); }
   if (!escrowEnabled()) return json(200, { skipped: "escrow not configured", expired });
-  const byDate = WEBHOOK_SECRET_OK;                    // automatic payouts (on a date alone) only while Stripe's notices can be checked
-  if (!byDate) console.error("hourly job:", NO_NOTICES);
+  // Stripe's notices that never reached Cuvori (STRIPE_WEBHOOK_SECRET a signing secret, but not the destination's own; check
+  // of 6 December 2026): nothing is paid out on a date then either, and the admin page says so (noticesMissedNote). Stripe or
+  // the database not answering: what the last run found stands, so while it said notices were missing, the payouts wait.
+  let missed = null;
+  if (WEBHOOK_SECRET_OK) {
+    let asked = true;
+    try { missed = await noticesNotReceived(); }
+    catch (e) { asked = false; console.error("asking Stripe which notices did not reach Cuvori failed", e && e.message); missed = await noticesMissedSeen().catch(() => null); }
+    if (asked) await noticesMissedSave(missed).catch(e => console.error("what the hourly run found about Stripe's notices was not saved", e && e.message));
+    await noticesForget().catch(e => console.error("old notes of arrived notices not removed", e && e.message));
+  }
+  const byDate = WEBHOOK_SECRET_OK && !(missed && missed.count > 0);   // automatic payouts (on a date alone) only while Stripe's notices get through
+  const HELD = !WEBHOOK_SECRET_OK ? NO_NOTICES : byDate ? null : missedText(missed);
+  if (!byDate) console.error("hourly job:", HELD);
   // "Stripe check failed" notes on unpaid Orders with no new failure for a day (each failure renews its note) or from
   // before notes had a time: nothing needs doing on those — no money was taken — so they leave the admin panel's "Needs
   // a hand" list. "Stripe account check" notes stay until the account is sorted out; other notes are never touched.
@@ -136,7 +148,7 @@ export default async () => {
   // waits for the admin, and the Order's note says so (decisionMissing; check of 2 November: it was carried out anyway)
   const stuck = await batchOf("contracts", `status=in.(releasing,resolving)&payment_mode=eq.escrow&resolved_at=lte.${encodeURIComponent(ago(10))}&select=*&${oldestFirst("resolved_at")}`,
     c => (Number.isInteger(c.split_editor_cents) && c.split_editor_cents > 0 && !c.stripe_transfer_id ? c.editor : null),
-    async c => chargebackOpen(c) ? "chargeback open" : await decisionMissing(c) ? UNRECORDED : c.status === "releasing" && !c.resolved_by && !byDate ? NO_NOTICES : c.status === "releasing" && !c.resolved_by && inquiryOpen(c) && await inquiryStillOpen(c) ? ASKED : null, aside, true);
+    async c => chargebackOpen(c) ? "chargeback open" : await decisionMissing(c) ? UNRECORDED : c.status === "releasing" && !c.resolved_by && !byDate ? HELD : c.status === "releasing" && !c.resolved_by && inquiryOpen(c) && await inquiryStillOpen(c) ? ASKED : null, aside, true);
   for (const c of [...due, ...stuck]) {
     if (over("orders")) { waiting++; continue; }
     try {
@@ -340,6 +352,6 @@ export default async () => {
   if (broke.length || waiting)
     console.error(`hourly run summary: ${broke.length} failed, ${waiting} left for the next hour${waiting ? " (its time was up)" : ""}, ${done.length} done` +
       (broke.length ? `; failed: ${broke.slice(0, 5).map(f => `${f.id || "-"} (${String(f.why || "").slice(0, 120)})`).join(", ")}${broke.length > 5 ? ` and ${broke.length - 5} more` : ""}` : ""));
-  return json(200, { released: done, failed: failed.length, failures: failed.slice(0, 20), skipped, ...(byDate ? {} : { held: NO_NOTICES }), expired, feesSettled: feesSettled + feesSettled2, linesAdded, lateRefunded, waiting,
+  return json(200, { released: done, failed: failed.length, failures: failed.slice(0, 20), skipped, ...(byDate ? {} : { held: HELD }), expired, feesSettled: feesSettled + feesSettled2, linesAdded, lateRefunded, waiting,
     ...(heldApart && heldApart.done ? { heldApartReleased: heldApart.done } : {}) });
 };

@@ -3,7 +3,7 @@
 //   charge.refunded, charge.dispute.created, charge.dispute.funds_withdrawn, charge.dispute.closed, charge.refund.updated
 //   (refund.updated, refund.failed on newer API versions). Connect endpoint
 //   (separate secret): account.updated.
-import { verifyWebhook, db, json, bad, stripe, isAcct, WEBHOOK_SECRET, applyPaidSession, contractByPi, onDisputeCreated, onDisputeClosed, lockOrder, acctCols, accountReady, CONNECT_WEBHOOK_SECRET, isPlan2, mirrorOutsideRefundV2, recordFailedRefund, mirrorOutsideRefund } from "../lib/cuvori.mjs";
+import { verifyWebhook, db, json, bad, stripe, isAcct, WEBHOOK_SECRET, applyPaidSession, contractByPi, onDisputeCreated, onDisputeClosed, lockOrder, acctCols, accountReady, CONNECT_WEBHOOK_SECRET, isPlan2, mirrorOutsideRefundV2, recordFailedRefund, mirrorOutsideRefund, noticeArrived } from "../lib/cuvori.mjs";
 // the events Cuvori acts on (the first six from Cuvori's own Stripe account, account.updated from the freelancers' accounts)
 // (a refund that fails at Stripe after it was recorded: "charge.refund.updated" on the API version Cuvori uses, and the newer
 // "refund.updated" / "refund.failed")
@@ -48,6 +48,10 @@ export default async (req) => {
     console.error("webhook event Cuvori cannot read", event.id, event.type, thin ? "(a Thin event: the Stripe event destination must send Snapshot events)" : "(no object inside it: Snapshot events carry it)");
     return bad("Cuvori reads Snapshot events only, and this event does not carry the object it is about. Set the Stripe event destination's payload style to Snapshot.", 400);
   }
+  // A notice about Cuvori's own account is written down when it arrives, before anything is done with it, so the hourly run
+  // tells a notice that never reached Cuvori from one only another destination did not get (noticeArrived; check of 6
+  // December 2026: with a wrong signing secret every notice was refused, and payouts on a date went on)
+  if (!fromConnect && OWN_EVENTS.includes(event.type)) await noticeArrived(event);
 
   try {
     const o = event.data && event.data.object || {};
