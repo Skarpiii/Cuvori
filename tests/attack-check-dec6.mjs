@@ -5,7 +5,8 @@
 // dashboard, reaches its Order only as a notice: the Order was paid out on its date with money the bank was taking back.
 // Now each notice is written down when it arrives (noticeArrived), and the hourly run asks Stripe for the events it has not
 // delivered to every destination (delivery_success=false: "still pending or have failed all delivery attempts") of the
-// kinds Cuvori's destination receives (SETUP.md, Part 5, step 4), from the last 3 days and older than 20 minutes. Those
+// kinds Cuvori's destination receives (SETUP.md, Part 5, step 4), from the last 15 days (3 days until the check of 7 December
+// 2026, tests/attack-check-dec7.mjs) and older than 20 minutes. Those
 // that never arrived hold back the automatic payouts on a date, and the admin page says so; a notice another destination
 // did not get but Cuvori did changes nothing.
 // W0 the comments say so.
@@ -14,13 +15,13 @@
 // W2 Stripe has not delivered a notice that never reached Cuvori: nothing is paid out on a date (a whole Order, a part),
 //    the hourly run says why, the admin page says so (an admin only), and the client's own approval still pays out.
 // W3 the notice reached Cuvori (another destination did not get it): paid out on its date as before.
-// W4 not counted: one on its way (newer than 20 minutes), one older than 3 days, one of a kind Cuvori's destination is not
+// W4 not counted: one on its way (newer than 20 minutes), one older than 15 days, one of a kind Cuvori's destination is not
 //    set up for, one about a freelancer's own Stripe account.
 // W5 Stripe can't be asked: what the last run found stays (still held back while it said notices were missing).
 // W6 the notices get through (Stripe sends them again): paid out on the next run, and the admin page's note goes.
-// W7 what Cuvori asks Stripe: undelivered events, the seven kinds, created between 3 days and 20 minutes ago, 100 at most.
+// W7 what Cuvori asks Stripe: undelivered events, the seven kinds, created between 15 days and 20 minutes ago, 100 at most.
 // W8 the seven kinds are SETUP.md's (Part 5, step 4), each one handled by the webhook.
-// W9 the notes of arrived notices are kept 4 days (the 3 days looked at, and some), the hourly run's own note is not touched.
+// W9 the notes of arrived notices are kept 16 days (the 15 days looked at, and a day), the hourly run's own note is not touched.
 // Run: node tests/attack-check-dec6.mjs   (TARGET=<folder> checks another copy)
 import fs from "node:fs";
 const H = await import("./fn-harness.mjs");
@@ -91,7 +92,7 @@ await guard("W3", async () => {
 });
 
 // ---------- W4: what is not counted ----------
-for (const [what, args] of [["one on its way (5 minutes old)", ["charge.dispute.created", 300]], ["one older than 3 days", ["charge.dispute.created", 3 * 86400 + 3600]], ["a kind Cuvori's destination is not set up for (refund.failed)", ["refund.failed", 3600]],
+for (const [what, args] of [["one on its way (5 minutes old)", ["charge.dispute.created", 300]], ["one older than 15 days", ["charge.dispute.created", 15 * 86400 + 3600]], ["a kind Cuvori's destination is not set up for (refund.failed)", ["refund.failed", 3600]],
   ["one about a freelancer's own Stripe account", ["charge.dispute.created", 3600, { account: "acct_1EditorAAAAAAAA" }]]])
   await guard(`W4 ${what}`, async () => {
     DB.money_keys.splice(0, DB.money_keys.length, ...DB.money_keys.filter(k => !k.scope.startsWith("hourly:")));
@@ -130,8 +131,8 @@ await guard("W7", async () => {
   const asked = STRIPE.eventsAsked[STRIPE.eventsAsked.length - 1] || "";
   const p = new URLSearchParams(asked), t = now();
   const types = [...p.keys()].filter(k => /^types\[\d*\]$/.test(k)).map(k => p.get(k));
-  const ok = p.get("delivery_success") === "false" && Math.abs(+p.get("created[gte]") - (t - 3 * 86400)) < 120 && Math.abs(+p.get("created[lte]") - (t - 20 * 60)) < 120 && p.get("limit") === "100" && JSON.stringify([...types].sort()) === JSON.stringify([...SEVEN].sort());
-  vuln(!asked || !ok, `W7 the hourly run asks Stripe -> ${asked ? `delivery_success=${p.get("delivery_success")}, created from ${t - +p.get("created[gte]")} to ${t - +p.get("created[lte]")} seconds ago, limit ${p.get("limit")}, ${types.length} kinds` : "NOTHING ASKED"} (must: false, 259200 to 1200 seconds ago, 100, the seven kinds)`);
+  const ok = p.get("delivery_success") === "false" && Math.abs(+p.get("created[gte]") - (t - 15 * 86400)) < 120 && Math.abs(+p.get("created[lte]") - (t - 20 * 60)) < 120 && p.get("limit") === "100" && JSON.stringify([...types].sort()) === JSON.stringify([...SEVEN].sort());
+  vuln(!asked || !ok, `W7 the hourly run asks Stripe -> ${asked ? `delivery_success=${p.get("delivery_success")}, created from ${t - +p.get("created[gte]")} to ${t - +p.get("created[lte]")} seconds ago, limit ${p.get("limit")}, ${types.length} kinds` : "NOTHING ASKED"} (must: false, 1296000 to 1200 seconds ago, 100, the seven kinds)`);
 });
 
 // ---------- W8: the seven kinds ----------
@@ -147,15 +148,16 @@ await guard("W7", async () => {
 
 // ---------- W9: how long the notes of arrived notices are kept ----------
 await guard("W9", async () => {
-  const old = { scope: "notice-evt_oldOne" + Math.random().toString(36).slice(2, 6), key: "charge.refunded", created_at: new Date(Date.now() - 4 * 86400e3 - 3600e3).toISOString() };
-  const young = { scope: "notice-evt_young" + Math.random().toString(36).slice(2, 6), key: "charge.refunded", created_at: new Date(Date.now() - 3 * 86400e3 - 3600e3).toISOString() };
-  const mine = { scope: "hourly:notices_missed", key: JSON.stringify({ count: 1, oldest: now() - 3600 }), created_at: new Date(Date.now() - 9 * 86400e3).toISOString() };
+  const old = { scope: "notice-evt_oldOne" + Math.random().toString(36).slice(2, 6), key: "charge.refunded", created_at: new Date(Date.now() - 16 * 86400e3 - 3600e3).toISOString() };
+  const young = { scope: "notice-evt_young" + Math.random().toString(36).slice(2, 6), key: "charge.refunded", created_at: new Date(Date.now() - 15 * 86400e3 - 3600e3).toISOString() };
+  // (older than the notes of arrived notices are kept: a removal that also took it would be seen)
+  const mine = { scope: "hourly:notices_missed", key: JSON.stringify({ count: 1, oldest: now() - 3600 }), created_at: new Date(Date.now() - 20 * 86400e3).toISOString() };
   DB.money_keys.push(old, young, mine);
   // Stripe can't be asked this time, so the hourly run's own note stays as it is; only the old notes of arrived notices go
   hooks.stripe = async (path, method) => (path === "/events" && method === "GET" ? [500, { error: { type: "api_error", message: "An error occurred with our connection to Stripe." } }] : null);
   await run(); hooks.stripe = null;
   const has = (s) => DB.money_keys.some(k => k.scope === s);
-  vuln(has(old.scope) || !has(young.scope) || !has(mine.scope), `W9 the notes of arrived notices -> 4 days and an hour old: ${has(old.scope) ? "KEPT" : "removed"}; 3 days and an hour old: ${has(young.scope) ? "kept" : "REMOVED"}; the hourly run's own note: ${has(mine.scope) ? "kept" : "REMOVED"} (must: removed, kept, kept)`);
+  vuln(has(old.scope) || !has(young.scope) || !has(mine.scope), `W9 the notes of arrived notices -> 16 days and an hour old: ${has(old.scope) ? "KEPT" : "removed"}; 15 days and an hour old: ${has(young.scope) ? "kept" : "REMOVED"}; the hourly run's own note: ${has(mine.scope) ? "kept" : "REMOVED"} (must: removed, kept, kept)`);
 });
 
 console.log(out.join("\n"));
