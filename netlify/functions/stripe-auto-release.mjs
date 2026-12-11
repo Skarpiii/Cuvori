@@ -324,15 +324,21 @@ export default async () => {
   for (const row of unsettled) {
     if (over("repairs")) { waiting++; continue; }
     const st = feeTries.get(row.id);
+    let c = null;
     try {
-      const c = await db.contract(row.order_id); if (!c) continue;
+      c = await db.contract(row.order_id); if (!c) continue;
       if ((await settleFee(c, row, feeOnce)) !== "pending") { feesSettled++; await retryDone("fee", row.id, st); }
       else if (Date.now() - Date.parse(row.created_at) > FEE_WAIT_MS) {
         await retryLater("fee", row.id, st).catch(() => {});                            // 4 days and Stripe's fee still not known: counts as failing
         await noteFeeUnknown(c, row).catch(e => console.error("fee note", c.id, e && e.message));   // and the Order says so, once
       }
     }
-    catch (e) { failed.push({ id: row.order_id, why: "fee: " + e.message }); console.error("fee settle retry failed for", row.order_id, e.message); await retryLater("fee", row.id, st).catch(() => {}); }
+    catch (e) {
+      failed.push({ id: row.order_id, why: "fee: " + e.message }); console.error("fee settle retry failed for", row.order_id, e.message); await retryLater("fee", row.id, st).catch(() => {});
+      // still failing 4 days on (Stripe refusing Cuvori's key access to its reports, a report Cuvori can't read, a refund Stripe
+      // refused): the Order gets the same one note, saying why (check of 10 December 2026: said only in the Netlify log)
+      if (c && Date.now() - Date.parse(row.created_at) > FEE_WAIT_MS) await noteFeeUnknown(c, row, e).catch(x => console.error("fee note", c.id, x && x.message));
+    }
   }
   // money Stripe still holds apart for closed Orders (funds segregation; nothing to do for an Order never paid that way)
   const heldApart = await repair("money held apart", () => sweepHeldApart(() => over("repairs")));
