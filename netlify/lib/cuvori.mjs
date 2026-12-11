@@ -4180,12 +4180,17 @@ export async function settleFee(c, row, once = null) {
 // it, or the fee is in another currency than the Order's). settleFee then waits for ever, and nothing told you that the
 // client's card-fee surplus had not gone back (review of 2 November). The Order gets one note, once (not every hour, and not
 // again after you marked it as handled); the hourly run keeps looking, and the note goes if the fee settles after all.
+// `e`: the step failed rather than waited (Stripe refusing Cuvori's key access to its reports, a report Cuvori can't read, a
+// refund Stripe refused): the same one note, saying why (check of 10 December 2026: that failure was said only in the Netlify
+// log, every hour, and the Order had no note).
 const feeUnknownNote = (pi) => (n) => n.startsWith(`card fee of payment ${pi} `);
-export async function noteFeeUnknown(c, row) {
+export async function noteFeeUnknown(c, row, e = null) {
   if (!c || isPlan2(c) || !row || !isPi(row.provider_ref)) return false;
   const pi = row.provider_ref;
   if (hasNote(c.money_error, feeUnknownNote(pi)) || !(await claimScope(`fee_note:${row.id}`))) return false;
-  const text = `card fee of payment ${pi} not settled: Stripe's fee on it is still not known after 4 days (no row for it in Stripe's Fees report, or the fee is in another currency), so the part of the card fee above Stripe's fee has not gone back to the client. Cuvori keeps asking Stripe (less often now); if this note stays for more than a week, ask for help. Do not refund it yourself at Stripe: Cuvori counts such a refund as Order money`;
+  const text = e
+    ? `card fee of payment ${pi} not settled: it has kept failing for 4 days, so the part of the card fee above Stripe's fee has not gone back to the client. Why: ${failNote(e, `card fee of payment ${pi}`)}. Cuvori keeps trying (less often now); if this note stays for more than a week, ask for help. Do not refund it yourself at Stripe: Cuvori counts such a refund as Order money`
+    : `card fee of payment ${pi} not settled: Stripe's fee on it is still not known after 4 days (no row for it in Stripe's Fees report, or the fee is in another currency), so the part of the card fee above Stripe's fee has not gone back to the client. Cuvori keeps asking Stripe (less often now); if this note stays for more than a week, ask for help. Do not refund it yourself at Stripe: Cuvori counts such a refund as Order money`;
   const u = await putNote(c.id, n => addNote(n, text, feeUnknownNote(pi)));
   if (!u || !hasNote(u.money_error, feeUnknownNote(pi))) { await dropKey(`fee_note:${row.id}`); return false; }     // not saved: the next run tries again
   console.error("Stripe's fee on a payment is still not known after 4 days: noted on the Order", c.id, pi);
