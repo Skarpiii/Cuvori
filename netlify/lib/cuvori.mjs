@@ -405,7 +405,9 @@ export const STRIPE_VERSION = "2024-06-20";
 // Cuvori's own money, tied to its card payment: only a payout to the freelancer linked to that very payment, or a refund
 // or chargeback of it, can take from it. Payments made before, payments at today's prices and Orders paid directly work
 // exactly as before, and every other request keeps STRIPE_VERSION: only the requests about money held apart carry the
-// preview version (Stripe's docs: "include the preview header ... in any API request relevant to the allocated funds").
+// preview version (Stripe's docs: "include the preview header ... in any API request relevant to the allocated funds"):
+// asking for it, reading it, the payouts linked to it, moving what is left of it, and the refunds of a payment held apart
+// (refundsHeldApart; check of 11 December 2026: those refunds went with STRIPE_VERSION).
 export const FS_PREVIEW_VERSION = "2026-10-28.preview";
 // The three settings of money held apart are read like every other one (env): a space or a line break around them, and
 // capital letters, change nothing (check of 13 November 2026: "on " with a space after it, or "ON", left it off without a word;
@@ -2000,6 +2002,21 @@ export async function heldApartOf(pi) {
   return { pi, charge: ch && isStripeId(ch.id) ? ch.id : null, enabled: !!af && af.enabled === true && !!ch && isStripeId(ch.id),
     available: n(b.available), pending: n(b.pending), currency: String(b.currency || (ch && ch.currency) || "").toLowerCase(), brand: (card && card.brand) || null };
 }
+// Which of these payments of the Order Stripe holds apart, for their refunds. A refund of such a payment is a request
+// "relevant to the allocated funds" (Stripe's guide), like its payouts: it carries the preview version too, and Stripe
+// takes it from that payment's money first; every other refund keeps STRIPE_VERSION. Stripe is asked only about the
+// payments of an Order marked as holding money apart, so an account without the preview never gets the preview version,
+// and turning the setting off later changes nothing for a payment held apart already. Before, these refunds went with
+// STRIPE_VERSION: should Stripe refuse that, the client's refund never went out, the Order stayed "resolving" and the
+// hourly runs could not finish it (check of 11 December 2026). (The other refunds never take money held apart: card-fee
+// refunds are for pages at today's prices, and a late payment's inquiry refund under the new prices finds it given back
+// in full already.)
+async function refundsHeldApart(c, pis) {
+  const out = new Set();
+  if (!pis.length || !(await fsMarked(c))) return out;
+  for (const pi of new Set(pis)) if (isPi(pi) && (await heldApartOf(pi)).enabled) out.add(pi);
+  return out;
+}
 // the Order's payments Stripe holds apart, oldest first, each with what it still holds (only those in the Order's currency)
 async function heldApartPools(c) {
   const cur = String(c.currency || "EUR").toLowerCase(), out = [];
@@ -2479,13 +2496,15 @@ export async function refundToClient(c, cents, opts = {}) {
     let left = cents; plan = [];
     for (const s of sources) { if (left <= 0) break; if (!isPi(s.pi)) continue; const part = Math.min(left, s.amount - s.outside - s.lost - s.counted); if (part <= 0) continue; plan.push({ ...s, cents: part }); left -= part; }
     if (left > 0) throw new Error("refund exceeds what was paid");
+    // a payment Stripe holds apart: its refund carries the preview version (refundsHeldApart)
+    const held = await refundsHeldApart(c, plan.filter(p => p.done < p.cents).map(p => p.pi));
     const ids = [], made = [];
     for (const [i, p] of plan.entries()) {
       at = i;
       if (p.done >= p.cents) { ids.push(...p.ids); made.push(...p.ours); continue; }
       let r;
       // (the key names all of Cuvori's refunds on the payment so far, as it always has: a retry lands on the same key)
-      try { r = await moneyPost(`refund:${c.id}:${p.pi}:${p.counted + p.done}`, "/refunds", { payment_intent: p.pi, amount: p.cents - p.done, metadata: { contract_id: c.id } }); }
+      try { r = await moneyPost(`refund:${c.id}:${p.pi}:${p.counted + p.done}`, "/refunds", { payment_intent: p.pi, amount: p.cents - p.done, metadata: { contract_id: c.id } }, { preview: held.has(p.pi) }); }
       catch (e) {
         // The key was first used for a refund of this step that failed at Stripe since (its answer was lost, so the key was
         // kept), and the amount changed before this try (a refund made in the dashboard meanwhile): Stripe refuses the key
@@ -2498,7 +2517,7 @@ export async function refundToClient(c, cents, opts = {}) {
         ids.push(...p.ids, failed.id); made.push(...p.ours, { id: failed.id, amount: failed.amount, created: failed.created });
         const rest = p.cents - p.done - failed.amount;
         if (rest > 0) {
-          const r2 = await moneyPost(`refund:${c.id}:${p.pi}:${p.counted + p.done}:after:${failed.id}`, "/refunds", { payment_intent: p.pi, amount: rest, metadata: { contract_id: c.id } });
+          const r2 = await moneyPost(`refund:${c.id}:${p.pi}:${p.counted + p.done}:after:${failed.id}`, "/refunds", { payment_intent: p.pi, amount: rest, metadata: { contract_id: c.id } }, { preview: held.has(p.pi) });
           ids.push(r2.id); made.push({ id: r2.id, amount: r2.amount, created: r2.created });
         }
         continue;
@@ -3739,6 +3758,8 @@ async function refundOrphanNow(s, why) {
     // right away and in full, the card fee too: Stripe says only a full refund ends an inquiry without a chargeback and its
     // fee (your decision: Cuvori pays the card fee then, rather than risk the chargeback fee). Stripe's own yes/no on the
     // chargeback is asked too: when it says the payment cannot be refunded, Cuvori does not ask for a refund.
+    // held apart at Stripe (a page made with funds segregation on): its refund carries the preview version (refundsHeldApart)
+    const preview = order ? (await refundsHeldApart(order, [s.payment_intent])).has(s.payment_intent) : false;
     for (let pass = 0; pass < 2; pass++) {
       const cb = ch.disputed === true || pass > 0 ? await chargebackOn(s.payment_intent) : { state: null };
       if (cb.state === "open") return { r: "chargeback_open" };
@@ -3750,7 +3771,7 @@ async function refundOrphanNow(s, why) {
       if (give <= 0) break;
       if (lost && cb.refundable === false) { stuck = give; give = 0; break; }      // Stripe allows no refund on it any more
       try {
-        await moneyPost(`orphan:${s.payment_intent}:${nz(ch.amount_refunded)}`, "/refunds", { payment_intent: s.payment_intent, amount: give, metadata: { contract_id: s.client_reference_id || "", reason: why.slice(0, 200), kind: "late_payment" } });
+        await moneyPost(`orphan:${s.payment_intent}:${nz(ch.amount_refunded)}`, "/refunds", { payment_intent: s.payment_intent, amount: give, metadata: { contract_id: s.client_reference_id || "", reason: why.slice(0, 200), kind: "late_payment" } }, { preview });
         break;
       } catch (e) {
         const charged = ["charge_disputed", "refund_disputed_payment"].includes(stripeCode(e)) || /charged back|disputed/i.test(String(e && e.message));
