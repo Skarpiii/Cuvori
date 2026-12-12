@@ -27,9 +27,9 @@ function originOf(value) {
   const typed = String(value || "").trim();
   // longer than any web address (a pasted file, a run of slashes): not an address, so nothing after this ever reads a long
   // value. Netlify's documentation allows a setting at most 5,000 characters; its limit of 4 KB on all of them together is
-  // only for functions in Lambda compatibility mode, which Cuvori's are not (they use "export default"; check of 3 December
-  // 2026: this said "since June 2026", a date the documentation does not give). This keeps the start quick even if a longer
-  // one ever gets through (checks of 22 November 2026).
+  // only for functions in Lambda compatibility mode, which Cuvori's are not (they use "export default"; Netlify's changelog of
+  // 12 June 2026 says so; the check of 3 December 2026 wrongly said that date was not in the documentation). This keeps
+  // the start quick even if a longer one ever gets through (checks of 22 November 2026).
   if (typed.length > LONGEST_ADDRESS) return null;
   // a line break, tab or other space inside (a paste that wrapped, two lines in one field): not one address. The address
   // reader would quietly drop line breaks and tabs and glue the rest into a made-up address Stripe would send clients to.
@@ -210,11 +210,11 @@ const holdsFunds = (c) => !!c && [...HOLDING, "releasing", "resolving"].includes
 
 export function escrowEnabled() { return !!(STRIPE_KEY && SERVICE_KEY && WEBHOOK_SECRET); }
 
+// Each request's own allowed website, kept apart from every other request's by safe(), which runs the function inside
+// corsContext.run() with it. (Not enterWith: Node marks it experimental and says "run() should be preferred"; check of 12
+// December 2026.)
 const corsContext = new AsyncLocalStorage();
-export function setCors(req) {
-  const o = req && req.headers.get("origin") || "";
-  corsContext.enterWith({ origin: ALLOWED_ORIGINS.includes(o) ? o : null });
-}
+const allowedOriginOf = (req) => { const o = req && req.headers.get("origin") || ""; return ALLOWED_ORIGINS.includes(o) ? o : null; };
 // max-age: the browser may remember the answer to its "may I?" check for 10 minutes, so a click within that time is one
 // call instead of two (without it the browser forgets after about 5 seconds)
 const corsHeaders = () => {
@@ -232,9 +232,14 @@ export const bad = (msg, status = 400, extraHeaders = {}) => json(status, { erro
 export const refuse = (status, error, code) => json(status, { error, code });
 export const isUuid = (s) => typeof s === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s);
 export const isAcct = (s) => typeof s === "string" && /^acct_[A-Za-z0-9]{8,64}$/.test(s);
-export const isPi = (s) => typeof s === "string" && /^pi_[A-Za-z0-9_]{4,80}$/.test(s);
-export const isStripeId = (s) => typeof s === "string" && /^[a-z]{2,4}_[A-Za-z0-9_]{4,80}$/.test(s);
-export const isSession = (s) => typeof s === "string" && /^cs_[A-Za-z0-9_]{4,120}$/.test(s);
+// Stripe's ids: as long as the database takes them. Stripe's docs give no length (a note of Stripe's from 2013: ids "never
+// exceed 255 characters"); an id is written into a payment line's key ("fund:pi_…", at most 240 characters after the colon,
+// schema v56), so a PaymentIntent or another object's id is taken up to 240 characters, a payment page's up to 255. They
+// were taken only up to 83 and 123: a longer PaymentIntent id left the card held, never charged, and nothing said so
+// (check of 12 December 2026).
+export const isPi = (s) => typeof s === "string" && /^pi_[A-Za-z0-9_]{4,237}$/.test(s);
+export const isStripeId = (s) => typeof s === "string" && s.length <= 240 && /^[a-z]{2,4}_[A-Za-z0-9_]{4,}$/.test(s);
+export const isSession = (s) => typeof s === "string" && /^cs_[A-Za-z0-9_]{4,252}$/.test(s);
 export const centsOf = (c) => (Number.isInteger(c.amount_cents) && c.amount_cents > 0 ? c.amount_cents : null);
 const nz = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
 // Shortens text to at most n characters without breaking anything a person sees as one character: never half an emoji
@@ -283,8 +288,7 @@ export const chargebackOpen = (c) => !!c && (c.chargeback_status === "open" || h
 export const inquiryOpen = (c) => !!c && hasNote(c.money_error, n => n.startsWith(INQUIRY_HEAD));
 export async function readJson(req) { try { const b = await req.json(); return b && typeof b === "object" && !Array.isArray(b) ? b : {}; } catch { return {}; } }
 // Never let an exception (Stripe/Supabase message, stack) reach the browser
-export const safe = (fn) => async (req, ctx) => corsContext.run({ origin: null }, async () => {
-  setCors(req);
+export const safe = (fn) => async (req, ctx) => corsContext.run({ origin: allowedOriginOf(req) }, async () => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders() });
   try { return await fn(req, ctx); }
   catch (e) {
@@ -311,7 +315,8 @@ const NOT_READY = "The freelancer's Stripe account is not ready to receive money
 const CHARGEBACK = "A card chargeback is open on this payment. Nothing can move until the bank decides.";
 const REFUND_SETTLING = "The payment provider cannot pay this refund yet (balance still settling). Cuvori retries every hour.";
 const PROVIDER_DOWN = "The payment provider did not answer. Nothing was lost — please try again in a minute.";
-// Stripe allows a refund to the card for a limited time after the payment (about 180 days); after that it refuses it for good
+// Stripe can refuse a refund to the card for good (an old payment, say; its refunds guide names no time limit, and Stripe's
+// list of error codes has no code for it: check of 12 December 2026), and Cuvori goes by Stripe's answer
 // (owed: what of this refund has not gone back to the card; back: what of it went back to the card from a newer payment)
 const refundGone = (c, owed, back = 0) => { const eur = (x) => `${(nz(x) / 100).toFixed(2)} ${String(c.currency || "EUR").toUpperCase()}`;
   return `Stripe can no longer refund this payment to the client's card (it is too old for a card refund): ${eur(owed)} is owed to the client${back > 0 ? ` (${eur(back)} of this refund went back to the card)` : ""}. Pay it to them another way (a bank transfer); the Order stays open until a person closes it`; };
@@ -700,6 +705,20 @@ async function sbFetch(path, init = {}) {
   return data;
 }
 const dbError = (msg, status) => { const e = new Error(msg); e.db = true; if (status) e.status = status; return e; };
+// Whether Supabase refuses the database key right now (stripe-status, for the admin panel): SERVICE_KEY_OK only says the key
+// looks like one. A key deleted or replaced in Supabase, or an older key Supabase has switched off (Supabase is deprecating
+// the anon and service_role keys in early 2027), is answered 401 "Invalid API key": every payment then answered "Something
+// went wrong", the hourly job stopped, and the admin panel still said ON (check of 12 December 2026). Anyone can ask for the
+// status, so Supabase is asked at most once a minute (one question for answers asked at the same moment); a database that
+// does not answer, or answers with another error, is not a refused key.
+let keyChecked = { at: 0, refused: false }, keyAsking = null;
+export function databaseKeyRefused() {
+  if (!SERVICE_KEY_OK) return Promise.resolve(false);           // (a key that can't be one is said already: databaseKeyOk)
+  if (keyChecked.at && Date.now() - keyChecked.at <= 60e3) return Promise.resolve(keyChecked.refused);
+  if (!keyAsking) keyAsking = sbFetch("/site_settings?select=key&limit=1").then(() => false, (e) => !!e && (e.status === 401 || e.status === 403))
+    .then((refused) => { keyChecked = { at: Date.now(), refused }; keyAsking = null; return refused; });
+  return keyAsking;
+}
 // a table answer is a list of rows (or nothing, with return=minimal): anything else is a broken answer, never a row
 const rowsOf = async (p) => { const d = await p; if (d != null && !Array.isArray(d)) throw dbError("Unexpected database response"); return d; };
 const q = encodeURIComponent;
@@ -2530,7 +2549,8 @@ export async function refundToClient(c, cents, opts = {}) {
     if (stripeCode(e) === "balance_insufficient" || /insufficient funds/i.test(e.message)) throw fail(REFUND_SETTLING, 409, "settling");
     // Stripe has two codes for "this payment was charged back, it can't be refunded"
     if (["charge_disputed", "refund_disputed_payment"].includes(stripeCode(e)) || /charged back/i.test(e.message)) throw fail(CHARGEBACK, 409, "chargeback_open");
-    // a payment too old for a card refund: refused for good, said plainly with what the client is owed (check of 7 November:
+    // a payment too old for a card refund: refused for good, said plainly with what the client is owed (Stripe's list of
+    // error codes has no "charge_expired_for_refund", so its wording is read too: check of 12 December 2026; check of 7 November:
     // "Something went wrong", and a note that only said Stripe refused the request)
     // (what is owed is what of this refund has not gone back yet: the payment Stripe refused and any older one after it;
     // a newer payment's part went back to the card already. Check of 7 November, re-check)
