@@ -104,7 +104,7 @@ for (const [name, settings, key] of [
     `D8 Admin panel → Payment costs, "ON, but paused" for the database key, says it must be the secret key, not the public one (publishable or anon) -> ${JSON.stringify(line.slice(0, 400))}`);
 }
 { // D9 SETUP.md says so where the database key is set
-  const setup = fs.readFileSync(root + "/SETUP.md", "utf8"), p = setup.split("\n").find(l => /^\s*- `SUPABASE_SERVICE_ROLE_KEY` = /.test(l)) || "";
+  const setup = fs.readFileSync(root + "/SETUP.md", "utf8"), p = setup.split("\n").find(l => /^\s*- `SUPABASE_(SECRET|SERVICE_ROLE)_KEY` = /.test(l)) || "";   // (the secret key first since the check of 12 December 2026)
   vuln(!/publishable/.test(p) || !/anon/.test(p) || !/refused/.test(p), `D9 SETUP.md, where the database key goes into Netlify, warns about Supabase's public key -> ${JSON.stringify(p.slice(0, 160))}…`);
 }
 
