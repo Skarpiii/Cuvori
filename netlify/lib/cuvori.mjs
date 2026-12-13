@@ -392,6 +392,13 @@ async function checkStripePlatform() {
     }
     platformSeen = { id: row ? String(row.value) : null, at: Date.now() };
   }
+  // the database gave back no remembered account, not even right after writing it: said as that, never as keys of another
+  // Stripe account (check of 12-13 December 2026: the admin read "a different Stripe account" when it was the database);
+  // read again at the next request
+  if (!platformSeen.id) {
+    console.error(`Payments paused: the database gave back no Stripe account for stripe_platform_${STRIPE_MODE}, not even right after writing it`);
+    throw fail("Payments are paused: Cuvori could not read from its database which Stripe account it was set up with. Please try again in a minute.", 503, PAUSED);
+  }
   if (platformSeen.id !== keyPlatform) {
     console.error("Stripe account mismatch: the keys belong to", keyPlatform, "but Cuvori was set up with", platformSeen.id);
     throw fail("Payments are paused: the Stripe keys belong to a different Stripe account than the one Cuvori was set up with.", 503, PAUSED);
