@@ -9,7 +9,7 @@ const U = (role, extra = {}) => ({ id: uuid(), email: role + "@t.com", first_nam
 export const users = { ed: U("ed"), cl: U("cl"), adm: U("adm", { is_admin: true }), ed2: U("ed2"), cl2: U("cl2") };
 export const tokens = { tok_ed: users.ed, tok_cl: users.cl, tok_adm: users.adm, tok_ed2: users.ed2, tok_cl2: users.cl2 };
 export const conv = uuid();
-export const DB = { rpc_calls: [], profiles: Object.values(users), user_flags: [], messages: [], contracts: [], order_events: [], order_payments: [], order_milestones: [], money_keys: [], site_settings: [],
+export const DB = { rpc_calls: [], profiles: Object.values(users), user_flags: [], messages: [], contracts: [], order_events: [], order_payments: [], order_milestones: [], money_keys: [], site_settings: [], admin_audit: [],
   payout_details: [{ id: users.ed.id, methods: [], note: "", stripe_account_id: "acct_1EditorAAAAAAAA", stripe_payouts_enabled: true },
                    { id: users.ed2.id, methods: [], note: "", stripe_account_id: "acct_1SecondBBBBBBBB", stripe_payouts_enabled: true }] };
 export const CONNECT = { percent: 0.25, fixed_cents: 210 };   // the fee table's "connect" row (schema v50); a test may change it
@@ -53,6 +53,16 @@ export const hooks = { stripe: null, db: null, rpc: null };
 // like the real database, a list read can apply its order, offset and limit: off unless a test turns it on (the other suites
 // were written for the fake that returns every matching row)
 export const DBQ = { paging: false };
+// Like Supabase (PostgREST): an answer holds only the columns the request names in select= (none named, or *, is every
+// column); a column the row has no value for comes back empty (null). Before the check of 12-13 December 2026 the whole row
+// came back whatever was asked for, so code reading a column it never asked for passed every test and read nothing on
+// Supabase: dropping "banned" from the sign-in's profile read let a banned client pay, and no test noticed.
+export function project(rows, search) {
+  const s = new URLSearchParams(String(search || "").replace(/^\?/, "")).get("select");
+  if (!s || s.split(",").some(c => c.trim() === "*")) return rows;
+  const cols = s.split(",").map(c => c.trim()).filter(Boolean);
+  return rows.map(r => Object.fromEntries(cols.map(k => [k, r[k] === undefined ? null : r[k]])));
+}
 function paged(rows, search) {
   const p = new URLSearchParams(search); let out = rows;
   const order = p.get("order");
@@ -395,7 +405,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (hooks.db) { const h = await hooks.db(method, table, u.search, body); if (h) return h; }
     // like the real database: text holding half an emoji (a lone surrogate) is refused, never stored
     if ((method === "POST" || method === "PATCH") && body) { const bad = (v) => typeof v === "string" ? !v.isWellFormed() : v && typeof v === "object" ? Object.values(v).some(bad) : false; if (bad(JSON.parse(body))) return res(400, { code: "22P05", message: "unsupported Unicode escape sequence" }); }
-    if (method === "GET") { const hit = rows.filter(r => match(r, f)); return res(200, DBQ.paging ? paged(hit, u.search.slice(1)) : hit); }
+    if (method === "GET") { const hit = rows.filter(r => match(r, f)); return res(200, project(DBQ.paging ? paged(hit, u.search.slice(1)) : hit, u.search)); }
     if (V56.on && (method === "PATCH" || method === "POST") && body) {
       // schema v56's triggers, every row first (one refused row: nothing is written, as in one database statement)
       const patch = JSON.parse(body);
@@ -423,7 +433,7 @@ globalThis.fetch = async (url, init = {}) => {
           if ((r.paid_mode !== patch.paid_mode || (patch.funded_cents || 0) > (r.funded_cents || 0)) && patch.paid_mode !== dbMode) return res(400, { code: "P0001", message: "stripe_mode_changed" });
         }
       }
-      o.forEach(r => Object.assign(r, patch)); return res(200, o); }
+      o.forEach(r => Object.assign(r, patch)); return res(200, project(o, u.search)); }
     if (method === "POST") { const row = { id: uuid(), created_at: new Date().toISOString(), ...JSON.parse(body) }; if (table === "money_keys" && rows.some(r => r.scope === row.scope)) return res(409, { code: "23505", message: "duplicate key value violates unique constraint \"money_keys_pkey\"" }); if (table === "payout_details" && rows.some(r => r.id === row.id)) return res(409, { code: "23505", message: "duplicate key value violates unique constraint \"payout_details_pkey\"" }); if (table === "site_settings" && rows.some(r => r.key === row.key)) { const pf = String((init.headers || {}).Prefer || ""); if (pf.includes("ignore-duplicates")) return res(201, []); if (pf.includes("merge-duplicates")) { const had = rows.find(r => r.key === row.key); Object.assign(had, JSON.parse(body)); return res(201, [had]); } return res(409, { code: "23505", message: "duplicate key value violates unique constraint \"site_settings_pkey\"" }); } /* like PostgREST: ignore-duplicates keeps the row there, merge-duplicates writes over it */ rows.push(row); return res(201, [row]); }
     if (method === "DELETE") { const keep = rows.filter(r => !match(r, f)); const gone = rows.length - keep.length; rows.length = 0; rows.push(...keep); return res(200, []); }
   }
