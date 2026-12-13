@@ -401,7 +401,9 @@ globalThis.fetch = async (url, init = {}) => {
     }
     return res(200, null); }
   if (u.pathname.startsWith("/rest/v1/")) {
-    const table = u.pathname.split("/")[3]; const f = parseFilter(u.search.slice(1)); const rows = DB[table]; if (!rows) return res(404, { message: `relation "${table}" does not exist` });
+    // (the admin log comes with schema v56: before it the real database has no such table, so the writes to it must stop
+    // nothing; check of 13 December 2026)
+    const table = u.pathname.split("/")[3]; const f = parseFilter(u.search.slice(1)); const rows = table === "admin_audit" && !V56.on ? null : DB[table]; if (!rows) return res(404, { message: `relation "${table}" does not exist` });
     if (hooks.db) { const h = await hooks.db(method, table, u.search, body); if (h) return h; }
     // like the real database: text holding half an emoji (a lone surrogate) is refused, never stored
     if ((method === "POST" || method === "PATCH") && body) { const bad = (v) => typeof v === "string" ? !v.isWellFormed() : v && typeof v === "object" ? Object.values(v).some(bad) : false; if (bad(JSON.parse(body))) return res(400, { code: "22P05", message: "unsupported Unicode escape sequence" }); }

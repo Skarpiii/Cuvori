@@ -9,10 +9,13 @@
 //    profile read names "banned" and "is_admin" (line 779), the remembered Stripe account its value (line 388)
 // M4 the admin log rows of a decision and of finishing a freelancer's own cancel (stripe-resolve.mjs 49 and 92; the test
 //    database had no admin log table, so no test could see them)
-// M5 times as Supabase writes them ("+00:00"; PostgREST reads a bare "+" as a space): a money key, and a decision already
-//    told, are found again (lines 1637, 2736, 2807)
+// M5 times as Supabase writes them ("+00:00"; PostgREST reads a bare "+" as a space: its changelog of 6.0.2 and its source
+//    up to 8.0.0 at least; its current docs don't say): a money key, and a decision already told, are found again (lines
+//    1637, 2736, 2807)
 // M6 a client approving the work of a banned freelancer: refused, and the Order (or the part) stays as it was (broken, the
 //    Order was left "releasing": stripe-release.mjs 16)
+// A1-A3 (check of 13 December 2026, update 73 checked) the admin log comes with schema v56: the test database has it only
+//    then, and before it a decision and the end of a freelancer's own cancel still go through
 // P1-P4 payments paused because the database gives back no remembered Stripe account: said as that, never as "keys of a
 //    different Stripe account" (the new wording is the only change to the payment code); payments go again the moment the
 //    database answers; the account read at most once a minute; the log naming both accounts when they differ
@@ -194,6 +197,29 @@ await guard("M6", async () => {
     vuln(r2.status !== 409 || !r2.json || r2.json.code !== "under_review" || m.status !== "submitted" || row(d).status !== "funded" || sentOut(d) !== 0,
       `M6b [plan ${plan}] the client approves a part, the freelancer is banned -> ${r2.status} ${JSON.stringify(r2.json).slice(0, 80)}; part ${m.status}, Order ${row(d).status}, paid ${sentOut(d)} (must: 409 under_review, part still handed in, nothing paid)`);
   }
+});
+
+// ---------- A1-A3 the admin log comes with schema v56 (check of 13 December 2026: update 73 checked) ----------
+// The real database has the admin log (admin_audit) only from schema v56 on; before it, the two writes to it
+// (stripe-resolve.mjs 49 and 92) must stop nothing. Update 73 gave the test database the table whatever its schema, and
+// no test noticed any more when their guard went: before v56 a decision then answered "Something went wrong" and left the
+// Order stuck until tried again, and a freelancer's own stuck cancel could never be finished (its client never refunded).
+await guard("A", async () => {
+  const ask = () => fetch(`${process.env.SUPABASE_URL}/rest/v1/admin_audit?select=id`, { headers: { apikey: "x" } }).then(r => r.status);
+  V56.on = false; const before = await ask(); V56.on = true; const at = await ask();
+  vuln(before !== 404 || at !== 200, `A1 the admin log in the test database before schema v56, then at v56 -> ${before}, ${at} (must: 404, the table not there yet, then 200: like the real database)`);
+  V56.on = false;
+  try {
+    const c = mk1(); await payFor(c);
+    Object.assign(row(c), { status: "disputed", disputed_at: new Date().toISOString(), dispute_by: users.cl.id });
+    const r1 = await resolve(c, "refund");
+    vuln(r1.status !== 200 || row(c).status !== "refunded", `A2 before schema v56 (no admin log), the admin decides a dispute -> ${r1.status} ${JSON.stringify(r1.json).slice(0, 80)}; Order ${row(c).status} (must: 200, refunded)`);
+    const d = mk1(); const { pi } = await payFor(d);
+    Object.assign(row(d), { status: "resolving", resolution: "refund", refund_cents: 10000, split_editor_cents: 0, resolved_by: users.ed.id, resolved_at: new Date(Date.now() - 3600e3).toISOString() });
+    const r2 = await resolve(d, "refund", { note: "" });
+    vuln(r2.status !== 200 || row(d).status !== "refunded" || backAtStripe(pi) !== 10000,
+      `A3 before schema v56 (no admin log), the admin finishes a freelancer's own cancel whose refund stopped -> ${r2.status} ${JSON.stringify(r2.json).slice(0, 80)}; Order ${row(d).status}, back to the client ${backAtStripe(pi)} (must: 200, refunded, 100.00 back)`);
+  } finally { V56.on = true; }
 });
 
 // ---------- P1-P4 the Stripe account Cuvori remembers (lines 383-398) ----------
@@ -583,7 +609,7 @@ await guard("K20", async () => {
   hang = "db"; t0 = Date.now(); let m2;
   try { await lib.db.one("contracts", "select=id"); m2 = "answered"; } catch (e) { m2 = `${e.name} db ${e.db}`; }
   const s2 = (Date.now() - t0) / 1000; hang = null;
-  vuln(s1 < 7 || s1 > 12 || !/no answer within 8 seconds/.test(m1), `K20 Stripe does not answer -> given up after ${s1.toFixed(1)} s: "${m1}" (must: after 8 s, saying so; Netlify gives a function 30 s)`);
+  vuln(s1 < 7 || s1 > 12 || !/no answer within 8 seconds/.test(m1), `K20 Stripe does not answer -> given up after ${s1.toFixed(1)} s: "${m1}" (must: after 8 s, saying so; Netlify stops a function after 60 s, the hourly job after 30 s)`);
   vuln(s2 < 7 || s2 > 12 || m2 !== "TimeoutError db true", `K21 the database does not answer -> given up after ${s2.toFixed(1)} s: ${m2} (must: after 8 s, marked as the database's)`);
 });
 
