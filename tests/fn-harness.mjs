@@ -78,6 +78,30 @@ export const HDR = { seen: 0, missing: [] };
 // Schema v56's rules on the ledger, the Order and its parts (sections 3-6 and 10 of schema_v56.sql), as the database
 // enforces them: off unless a test turns it on (the other suites were written for the fake without them). See v56Write.
 export const V56 = { on: false };
+// The database as it is before schema v56 (the new prices not set up yet): v56's tables are not there, and a question or a
+// write that names one of v56's columns is refused the way Supabase refuses it — a filter, select= or order= naming one: 400
+// "column … does not exist" (PostgreSQL 42703); a row to save or a change holding one: 400 "Could not find the … column"
+// (PGRST204). Off unless a test turns it on; PRE56.refused keeps each request refused. V56_ONLY is what schema_v56.sql adds
+// (tests/attack-check-dec13b.mjs, V1, holds it against that file). Check of 13 December 2026: the hourly run asked for v56's
+// columns on a database without them every hour, and no test could see it, as the test database answered anything.
+export const V56_ONLY = { tables: ["admin_audit", "pricing_plans", "pricing_switch", "pricing_switch_log"],
+  columns: { contracts: ["pricing_version", "commission_bps", "commission_cents"], order_payments: ["entry_key", "commission_cents", "payout_cents", "payout_purpose", "pricing_version"] } };
+export const PRE56 = { on: false, refused: [] };
+function pre56Refusal(method, table, search, body) {
+  const cols = V56_ONLY.columns[table] || [];
+  const p = new URLSearchParams(String(search || "").replace(/^\?/, ""));
+  for (const [k, v] of p) {
+    const named = k === "select" ? v.split(",").map(x => x.trim()) : k === "order" ? v.split(",").map(x => x.trim().split(".")[0]) : [k];
+    const hit = named.find(x => cols.includes(x));
+    if (hit) return { code: "42703", message: `column ${table}.${hit} does not exist`, column: hit };
+  }
+  if ((method === "POST" || method === "PATCH") && body) {
+    let row = null; try { row = JSON.parse(body); } catch { row = null; }
+    const hit = row && typeof row === "object" ? Object.keys(Array.isArray(row) ? row[0] || {} : row).find(x => cols.includes(x)) : null;
+    if (hit) return { code: "PGRST204", message: `Could not find the '${hit}' column of '${table}' in the schema cache`, column: hit };
+  }
+  return null;
+}
 export const commissionOf = (cents, bps) => Math.floor((cents * bps + 5000) / 10000);   // pricing_commission: half up
 const P2 = (c) => !!c && Number(c.pricing_version) >= 2 && c.payment_mode === "escrow";
 const REF_KIND = { fund: /^pi_/, release: /^tr_/, refund: /^(re|pyr)_/, reversal: /^trr_/, chargeback: /^(dp|du)_/ };
@@ -256,7 +280,10 @@ export function stripeHandle(path, method, p, h = {}) {
     const list = STRIPE.events.filter(e => (!types.length || types.includes(e.type)) && (gte == null || e.created >= +gte) && (lte == null || e.created <= +lte)
       && (ds == null || (ds === "false" ? e.pending_webhooks > 0 : !(e.pending_webhooks > 0)))).sort((a, b) => b.created - a.created);
     const limit = Math.min(Math.max(+p.get("limit") || 10, 1), 100);
-    return [200, { object: "list", data: list.slice(0, limit).map(e => ({ object: "event", ...e })), has_more: list.length > limit }];
+    // a page after the one before (starting_after: the last event of that page), as Stripe pages a list (check of 13 December 2026)
+    const after = p.get("starting_after"), from = after ? list.findIndex(e => e.id === after) + 1 : 0;
+    if (after && from === 0) return err(400, `No such event: '${after}'`, "resource_missing");
+    return [200, { object: "list", data: list.slice(from, from + limit).map(e => ({ object: "event", ...e })), has_more: list.length > from + limit }];
   }
   if (path === "/refunds" && method === "GET") return [200, { data: STRIPE.refunds.filter(r => r.payment_intent === p.get("payment_intent")) }];
   if (seg[1] === "checkout" && seg[2] === "sessions" && seg[4] === "expire") { const s = STRIPE.sessions[seg[3]]; if (!s) return err(404, "No such checkout.session", "resource_missing"); if (s.status !== "open") return err(400, "Only Checkout Sessions with a status in [\"open\"] can be expired."); s.status = "expired"; return [200, s]; }   // like Stripe: a paid page cannot be expired
@@ -403,8 +430,9 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.pathname.startsWith("/rest/v1/")) {
     // (the admin log comes with schema v56: before it the real database has no such table, so the writes to it must stop
     // nothing; check of 13 December 2026)
-    const table = u.pathname.split("/")[3]; const f = parseFilter(u.search.slice(1)); const rows = table === "admin_audit" && !V56.on ? null : DB[table]; if (!rows) return res(404, { message: `relation "${table}" does not exist` });
+    const table = u.pathname.split("/")[3]; const f = parseFilter(u.search.slice(1)); const rows = table === "admin_audit" && (!V56.on || PRE56.on) ? null : DB[table]; if (!rows) return res(404, { message: `relation "${table}" does not exist` });
     if (hooks.db) { const h = await hooks.db(method, table, u.search, body); if (h) return h; }
+    if (PRE56.on) { const no = pre56Refusal(method, table, u.search, body); if (no) { PRE56.refused.push({ method, table, column: no.column, code: no.code }); return res(400, { code: no.code, message: no.message }); } }
     // like the real database: text holding half an emoji (a lone surrogate) is refused, never stored
     if ((method === "POST" || method === "PATCH") && body) { const bad = (v) => typeof v === "string" ? !v.isWellFormed() : v && typeof v === "object" ? Object.values(v).some(bad) : false; if (bad(JSON.parse(body))) return res(400, { code: "22P05", message: "unsupported Unicode escape sequence" }); }
     if (method === "GET") { const hit = rows.filter(r => match(r, f)); return res(200, project(DBQ.paging ? paged(hit, u.search.slice(1)) : hit, u.search)); }

@@ -9,8 +9,8 @@
 //    profile read names "banned" and "is_admin" (line 779), the remembered Stripe account its value (line 388)
 // M4 the admin log rows of a decision and of finishing a freelancer's own cancel (stripe-resolve.mjs 49 and 92; the test
 //    database had no admin log table, so no test could see them)
-// M5 times as Supabase writes them ("+00:00"; PostgREST reads a bare "+" as a space: its changelog of 6.0.2 and its source
-//    up to 8.0.0 at least; its current docs don't say): a money key, and a decision already told, are found again (lines
+// M5 times as Supabase writes them ("+00:00"; PostgREST reads a bare "+" as a space: from 6.0.2, its changelog, to at least
+//    8.0.0, its source; its current docs don't say): a money key, and a decision already told, are found again (lines
 //    1637, 2736, 2807)
 // M6 a client approving the work of a banned freelancer: refused, and the Order (or the part) stays as it was (broken, the
 //    Order was left "releasing": stripe-release.mjs 16)
@@ -202,8 +202,10 @@ await guard("M6", async () => {
 // ---------- A1-A3 the admin log comes with schema v56 (check of 13 December 2026: update 73 checked) ----------
 // The real database has the admin log (admin_audit) only from schema v56 on; before it, the two writes to it
 // (stripe-resolve.mjs 49 and 92) must stop nothing. Update 73 gave the test database the table whatever its schema, and
-// no test noticed any more when their guard went: before v56 a decision then answered "Something went wrong" and left the
-// Order stuck until tried again, and a freelancer's own stuck cancel could never be finished (its client never refunded).
+// no test noticed any more when their guard went: before v56 the admin's decision, and the admin finishing a freelancer's own
+// stuck cancel, then answered "Something went wrong", and the Order waited for the hourly run, which finished both (it
+// refunded the client) within the hour. (This note and update 74's commit message said the stuck cancel could never be
+// finished and its client never refunded: wrong, the check of 13 December 2026 found the hourly run finishes it.)
 await guard("A", async () => {
   const ask = () => fetch(`${process.env.SUPABASE_URL}/rest/v1/admin_audit?select=id`, { headers: { apikey: "x" } }).then(r => r.status);
   V56.on = false; const before = await ask(); V56.on = true; const at = await ask();
@@ -467,11 +469,12 @@ await guard("N", async () => {
   const t = Date.UTC(2026, 11, 12, 9, 5, 0) / 1000;
   const txt = lib.missedText({ count: 3, oldest: t });
   vuln(!txt.includes("3 since 12 December 2026, 09:05 UTC") || txt.includes("or more"), `N9 the admin's note for 3 notices since 09:05 UTC on 12 December 2026 -> "${txt.slice(0, 120)}" (must: "3 since 12 December 2026, 09:05 UTC")`);
+  // (the whole list is read since update 75, 100 at a time: a count of 100 or more is exact, never "or more")
   const t100 = lib.missedText({ count: 100, oldest: t }), t99 = lib.missedText({ count: 99, oldest: t });
-  vuln(!t100.includes("100 or more since") || t99.includes("or more"), `N10 100 notices (Stripe lists at most 100), then 99 -> "${t100.slice(0, 70)}" / "${t99.slice(0, 70)}" (must: "100 or more", "99")`);
+  vuln(!t100.includes(": 100 since") || !t99.includes(": 99 since") || /or more/.test(t100 + t99), `N10 100 notices, then 99 -> "${t100.slice(0, 70)}" / "${t99.slice(0, 70)}" (must: "100 since", "99 since": the count is exact)`);
   vuln(!/within 15 days/.test(txt) || /within 30 days/.test(txt), `N11 how long Stripe lets a notice be sent again, in the note -> ${(/within \d+ days/.exec(txt) || ["none"])[0]} (must: within 15 days, as Stripe's dashboard allows)`);
-  const longest = lib.missedText({ count: 100, oldest: Date.UTC(2026, 8, 30, 23, 59, 0) / 1000 });
-  vuln(longest.length > 400, `N12 the longest note ("100 or more", the longest date) -> ${longest.length} characters (must: at most 400, what the admin page shows)`);
+  const longest = lib.missedText({ count: 2000, oldest: Date.UTC(2026, 8, 30, 23, 59, 0) / 1000 });
+  vuln(longest.length > 400, `N12 the longest note (2000, the most one run reads, the longest date) -> ${longest.length} characters (must: at most 400, what the admin page shows)`);
   setSeen(null);
 });
 
