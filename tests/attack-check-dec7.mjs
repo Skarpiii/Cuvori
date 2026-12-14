@@ -10,7 +10,8 @@
 // V2 one missed 15 days and an hour ago (Stripe no longer lets you resend it): not counted, paid out on its date.
 // V3 a notice that arrived 10 days ago and that another destination did not get: not counted (its note is still there).
 // V4 the notes of arrived notices: one 16 days and an hour old goes, one 15 days and an hour old stays.
-// V5 the admin page's note fits the 400 characters the page shows, also for "100 or more" and the longest date.
+// V5 the admin page's note fits the 400 characters the page shows, also for 2,000 (the most one run reads, since update 75)
+//    and the longest date.
 // V6 SETUP.md (Part 5) says how long, and that the hold and the admin page's note come from production's hourly job.
 // Run: node tests/attack-check-dec7.mjs   (TARGET=<folder> checks another copy)
 import fs from "node:fs";
@@ -85,11 +86,11 @@ await guard("V4", async () => {
 {
   let longest = "";
   if (typeof lib.missedText === "function")
-    for (const count of [1, 9, 99, 100, 250]) for (let m = 0; m < 12; m++) for (const d of [1, 10, 28, 30]) {
+    for (const count of [1, 9, 99, 100, 250, 2000]) for (let m = 0; m < 12; m++) for (const d of [1, 10, 28, 30]) {
       const t = lib.missedText({ count, oldest: Date.UTC(2026, m, d, 23, 59) / 1000 });
       if (t.length > longest.length) longest = t;
     }
-  vuln(!longest || longest.length > 400, `V5 the admin page's note at its longest (100 or more, the longest date) -> ${longest ? longest.length + " characters" : "NO NOTE"} (must: 400 at most, as the page shows)`);
+  vuln(!longest || longest.length > 400, `V5 the admin page's note at its longest (2000, the longest date) -> ${longest ? longest.length + " characters" : "NO NOTE"} (must: 400 at most, as the page shows)`);
 }
 
 // ---------- V6: SETUP.md ----------
