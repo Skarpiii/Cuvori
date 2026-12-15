@@ -620,8 +620,10 @@ export function verifyWebhook(rawBody, sigHeader, secret = WEBHOOK_SECRET, toler
 export const NOTICE_KINDS = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "charge.refunded", "charge.dispute.created", "charge.dispute.funds_withdrawn", "charge.dispute.closed", "charge.refund.updated"];
 // how far back a notice that never arrived counts: as long as Stripe lets you resend it (15 days; it lists a failed one for 30)
 const NOTICE_DAYS = 15, NOTICE_KEEP_MS = (NOTICE_DAYS + 1) * 86400e3;
-// Stripe lists 100 events at a time: up to 20 lists are read a run (2,000 notices)
-const NOTICE_PAGES = 20;
+// Stripe lists 100 events at a time: up to 20 lists are read a run (2,000 notices), and no list is asked for once 4 seconds
+// have gone (check of 14 December 2026: with another destination failing many notices that did reach Cuvori, 20 slow lists
+// took most of the hourly run's 30 seconds, and the payouts due went out late or not at all, with nothing on the admin page)
+const NOTICE_PAGES = 20, NOTICE_READ_MS = 4000;
 const NOTICE_SCOPE = "notice-", MISSED_SCOPE = "hourly:notices_missed";
 // A notice signed with Cuvori's secret about Cuvori's own account, written down before anything is done with it. Never fails
 // the notice: one not written down is looked at only if Stripe also says it was not delivered.
@@ -633,15 +635,17 @@ export const noticeArrived = (event) => (event && isStripeId(event.id)
 // page's note were gone and the Order was paid out on its date) and older than 20 minutes
 // (one on its way is not missing) that it lists as not delivered to every destination (delivery_success=false: "still
 // pending or have failed all delivery attempts"), and that never arrived: the notices Cuvori missed. One that arrived and that
-// another destination did not get changes nothing. The list is read to its end, 100 at a time (check of 13 December 2026:
-// only the first 100 were read, and when another destination failed every notice, a chargeback's notice Cuvori never got,
-// behind 100 that it did get, was not seen and the Order was paid out on its date). { count, oldest } (oldest: Stripe's time
-// of the oldest, in seconds); with more listed than NOTICE_PAGES lists hold, { count, oldest: the 15 days' start, more: true }:
-// the payouts on a date wait then too. Stripe or the database not answering is thrown.
+// another destination did not get changes nothing. The list is read 100 at a time, up to NOTICE_PAGES lists and for at most
+// NOTICE_READ_MS (check of 13 December 2026: only the first 100 were read, and when another destination failed every notice,
+// a chargeback's notice Cuvori never got, behind 100 that it did get, was not seen and the Order was paid out on its date).
+// { count, oldest } (oldest: Stripe's time of the oldest, in seconds); when the list goes on beyond NOTICE_PAGES lists,
+// { count, oldest: the 15 days' start, more: true }, and when it goes on beyond what NOTICE_READ_MS allows, the same with
+// slow: true: the payouts on a date wait then too, and the admin page says why. Stripe or the database not answering is thrown.
 export async function noticesNotReceived(at = Date.now()) {
-  const s = Math.floor(at / 1000);
-  const evs = []; let after = null, more = false;
+  const s = Math.floor(at / 1000), t0 = performance.now();
+  const evs = []; let after = null, more = false, slow = false;
   for (let page = 0; page < NOTICE_PAGES; page++) {
+    if (page > 0 && performance.now() - t0 > NOTICE_READ_MS) { slow = true; break; }   // its time is up: the rest is not read
     const list = await stripe("GET", "/events", { delivery_success: false, types: NOTICE_KINDS, created: { gte: s - NOTICE_DAYS * 86400, lte: s - 20 * 60 }, limit: 100, ...(after ? { starting_after: after } : {}) });
     const data = list && Array.isArray(list.data) ? list.data : [];
     evs.push(...data);
@@ -655,23 +659,23 @@ export async function noticesNotReceived(at = Date.now()) {
   for (let i = 0; i < own.length; i += 100)
     for (const r of ((await db.select("money_keys", `scope=in.(${own.slice(i, i + 100).map(e => q(NOTICE_SCOPE + e.id)).join(",")})&select=scope`)) || [])) seen.add(r.scope);
   const missed = own.filter(e => !seen.has(NOTICE_SCOPE + e.id));
-  if (more) return { count: missed.length, oldest: s - NOTICE_DAYS * 86400, more: true };
+  if (more) return { count: missed.length, oldest: s - NOTICE_DAYS * 86400, more: true, ...(slow ? { slow: true } : {}) };
   return { count: missed.length, oldest: missed.length ? Math.min(...missed.map(e => (Number.isSafeInteger(e.created) ? e.created : s))) : null };
 }
 // What the hourly run last found, kept while notices are missing: a run that can't ask Stripe holds back the payouts on a date
 // still, and the admin page reads it (stripe-status, for an admin only). Stripe's ids are never in it: a count and a time
-// (and "more" when Stripe listed more than Cuvori reads).
+// (and "more" when Stripe listed more than Cuvori reads, "slow" when it could not all be read in time).
 export const noticesHeld = (m) => !!m && (m.count > 0 || m.more === true);
 export async function noticesMissedSeen() {
   const r = await db.one("money_keys", `scope=eq.${q(MISSED_SCOPE)}&select=key`);
-  try { const m = r ? JSON.parse(r.key) : null; return m && Number.isSafeInteger(m.count) && m.count >= 0 && Number.isSafeInteger(m.oldest) && (m.more === undefined || m.more === true) && noticesHeld(m) ? m : null; } catch { return null; }
+  try { const m = r ? JSON.parse(r.key) : null; return m && Number.isSafeInteger(m.count) && m.count >= 0 && Number.isSafeInteger(m.oldest) && (m.more === undefined || m.more === true) && (m.slow === undefined || (m.slow === true && m.more === true)) && noticesHeld(m) ? m : null; } catch { return null; }
 }
 // Saved in one step: written over the last finding, never removed first (check of 13 December 2026: removed, then the write of
 // the new finding refused, the next run that could not ask Stripe found nothing held and paid out on a date); removed only
 // when nothing is missing.
 export async function noticesMissedSave(m) {
   if (!noticesHeld(m)) { await db.remove("money_keys", `scope=eq.${q(MISSED_SCOPE)}`); return; }
-  const key = JSON.stringify({ count: m.count, oldest: m.oldest, ...(m.more ? { more: true } : {}) });
+  const key = JSON.stringify({ count: m.count, oldest: m.oldest, ...(m.more ? { more: true } : {}), ...(m.more && m.slow ? { slow: true } : {}) });
   const rows = await db.update("money_keys", `scope=eq.${q(MISSED_SCOPE)}`, { key });
   if (rows && rows.length) return;
   await db.insert("money_keys", { scope: MISSED_SCOPE, key }).catch(async (e) => { if (!e || e.status !== 409) throw e; await db.update("money_keys", `scope=eq.${q(MISSED_SCOPE)}`, { key }); });
@@ -680,13 +684,16 @@ export async function noticesMissedSave(m) {
 export const noticesForget = () => db.remove("money_keys", `scope=like.${q(NOTICE_SCOPE)}*&created_at=lt.${q(new Date(Date.now() - NOTICE_KEEP_MS).toISOString())}`);
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const utcTime = (secs) => { const d = new Date(secs * 1000); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC`; };
-export const missedText = (m) => (m.more
+export const missedText = (m) => (m.more && m.slow
+  ? `Stripe's list of Cuvori's notices (payments, refunds, chargebacks) not delivered everywhere since ${utcTime(m.oldest)} is too long to read in the hourly run's ${NOTICE_READ_MS / 1000} seconds, so automatic payouts wait. Most likely another destination keeps failing (an old one): switch it off in Stripe → Workbench → Webhooks. If it is Cuvori's own, correct STRIPE_WEBHOOK_SECRET in Netlify and rebuild main.`
+  : m.more
   ? `Stripe lists more than ${NOTICE_PAGES * 100} of Cuvori's notices (payments, refunds, chargebacks) since ${utcTime(m.oldest)} as not delivered everywhere: too many for Cuvori to check, so automatic payouts wait. Most likely another destination keeps failing (an old one): switch it off in Stripe → Workbench → Webhooks. If it is Cuvori's own, correct STRIPE_WEBHOOK_SECRET in Netlify and rebuild main.`
   : `Stripe's notices are not reaching Cuvori: ${m.count} since ${utcTime(m.oldest)} (payments, refunds, chargebacks) failed, so automatic payouts wait. Most likely STRIPE_WEBHOOK_SECRET in Netlify is not the destination's own signing secret (an old or test one): correct it, rebuild main, then resend the failed ones within 15 days (Stripe → Workbench → Webhooks → the destination).`);
 // for the admin page (stripe-status): the hourly run's finding, first among the notes so it is never cut off (the page shows
-// 400 characters of each: the longest, 2,000 with the longest date, fits, and so does the one for more than Cuvori reads;
-// checks of 7 and 13 December 2026). The count is exact: Stripe's whole list is read (it said "or more" from 100 on, when only
-// 100 could be read; check of update 75)
+// 400 characters of each: the longest, 2,000 with the longest date, fits, and so do the ones for more than Cuvori reads and
+// for a list too long to read in time; checks of 7, 13 and 14 December 2026). The count is exact: it is given only when the
+// list was read to its end; a list that goes on beyond 2,000 notices or NOTICE_READ_MS is said as that, never as a count (it
+// said "or more" from 100 on, when only 100 could be read; check of update 75)
 export const noticesMissedNote = async () => { const m = await noticesMissedSeen().catch(() => null); return m ? [missedText(m)] : []; };
 
 // ---- Supabase REST with the service role ----
@@ -975,8 +982,9 @@ async function claimLine(scope) {
 // A first payment counted on its Order without its ledger line: the line is added from Stripe's record of that payment.
 // Only once the payment is 2 minutes old (its own save can no longer be on its way), one writer at a time, and only when
 // Stripe's record matches the Order: the payment succeeded, it belongs to this Order and is in its currency, and without
-// the card fee it is exactly what the Order counts as paid in beyond its other lines. Anything else is left as it is: the
-// Order's note stays for a person to check. Returns the line, or null.
+// the card fee it is exactly what the Order counts as paid in beyond its other payments (their lines, and the top-ups it counted
+// whose lines are missing too). Anything else is left as it is: the Order's note stays for a person to check. Returns the
+// line, or null.
 export async function repairFirstLine(c, rows) {
   const pi = c && c.stripe_payment_intent;
   if (!isPi(pi) || !nz(c.funded_cents)) return null;
@@ -997,7 +1005,12 @@ export async function repairFirstLine(c, rows) {
     const fee = Number.isInteger(c.fee_cents) && c.fee_cents >= 0 ? c.fee_cents : null;
     const connect = Number.isInteger(c.connect_cents) && c.connect_cents >= 0 ? c.connect_cents : 0;   // Stripe's payout fees (v50); none before it
     const amount = Number.isInteger(total) && fee != null ? total - fee - connect : null;
-    const others = (rows || await savedFundRows(c)).filter(r => r.provider_ref !== pi).reduce((a, r) => a + r.amount_cents, 0);
+    // the Order's other payments: their lines, and the top-ups it counted whose lines are missing too (their history line or
+    // note says so: othersCountedUnlined). Check of 14 December 2026: with a top-up's line missing as well, the first line
+    // never matched, the top-up's waited for it (countedTopupLine), neither was ever added, and the client's money could not
+    // be given back (Stripe refused to take all of it from the first payment)
+    const saved = rows || await savedFundRows(c);
+    const others = saved.filter(r => r.provider_ref !== pi).reduce((a, r) => a + r.amount_cents, 0) + await othersCountedUnlined(c, pi, saved);
     const why = !p || p.status !== "succeeded" ? "the payment is not marked succeeded at Stripe"
       : (md.contract_id && md.contract_id !== c.id) || (md.kind && md.kind !== "fund") ? "the payment belongs to something else"
       : !ch || String(ch.currency || "").toLowerCase() !== String(c.currency || "EUR").toLowerCase() ? "the currency does not match"
@@ -1122,8 +1135,11 @@ async function countedTopupLine(pi, c = null, minAgeMs = 0) {
   if (isPi(c.stripe_payment_intent) && !rows.some(r => r.provider_ref === c.stripe_payment_intent)) return null;   // the first payment's line first (repairFirstLines)
   if (nz(c.funded_cents) - rows.reduce((a, r) => a + r.amount_cents, 0) - await othersCountedUnlined(c, pi, rows) < amount) return null;   // not counted on the Order
   const bt = ch.balance_transaction && typeof ch.balance_transaction === "object" ? ch.balance_transaction : null;
+  // dated with Stripe's time of the payment at either prices, as the first payment's (repairFirstLine): an Order's payments are
+  // read oldest first, so money goes back from the latest one first (check of 14 December 2026: a top-up's line added at
+  // today's prices was dated when it was added, after a later top-up's, and a refund came from the earlier top-up first)
   const line = { kind: "fund", amount_cents: amount, fee_cents: fee, connect_cents: connect, provider_ref: pi, charge_ref: ch.id, provider_fee_cents: entryFee(bt), note: "topup (line added from Stripe's record)",
-    ...(isPlan2(c) ? { entry_key: entryKey("fund", pi), ...(stripeTime(ch.created) ? { created_at: stripeTime(ch.created) } : {}) } : {}) };
+    ...(isPlan2(c) ? { entry_key: entryKey("fund", pi) } : {}), ...(stripeTime(ch.created) ? { created_at: stripeTime(ch.created) } : {}) };
   return { c, line };
 }
 // Adds a counted top-up's missing line (under the Order's lock), and this top-up's own note goes. The line, or null.
@@ -4169,8 +4185,14 @@ async function applyPaidSessionNow(s) {
       if (counted >= amount) {
         // only the ledger line is missing; one writer (a second claim decides), and never twice
         if (await claimScope(`ledger:${s.payment_intent}`)) { if (!(await topupRow())) await db.insert("order_payments", ledgerRow).catch(e => console.error("ledger", e.message)); }
+        // This top-up's own note goes only once its line is there. While the line is missing the Order says so, so the hourly
+        // run adds it from Stripe's record (repairTopupLines) and the admin is told (check of 14 December 2026: the note went
+        // whether the line was saved or not; the hourly run then never found an Order whose first payment was over 30 days
+        // old, and the client's card-fee surplus on that top-up never went back).
         const mine = (n) => n.startsWith(`top-up ${s.payment_intent} `);           // this top-up's own note, never another one naming the payment
-        if (hasNote(fresh.money_error, mine)) await putNote(id, n => dropNote(n, mine));
+        const lined = !!(await topupRow().catch(() => null));
+        if (lined && hasNote(fresh.money_error, mine)) await putNote(id, n => dropNote(n, mine));
+        if (!lined) { console.error("top-up line still missing", id, s.payment_intent); await putNote(id, n => addNote(n, `top-up ${s.payment_intent} ${TOPUP_LINE_FAILED} — check by hand`, mine)); }
         return already(id, s);
       }
       await db.remove("money_keys", `scope=eq.${q(scope)}&created_at=lt.${q(new Date(Date.now() - LOCK_STALE_MS).toISOString())}`).catch(() => {});
