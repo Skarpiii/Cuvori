@@ -116,7 +116,7 @@ export default async () => {
     if (asked) await noticesMissedSave(missed).catch(e => console.error("what the hourly run found about Stripe's notices was not saved", e && e.message));
     await noticesForget().catch(e => console.error("old notes of arrived notices not removed", e && e.message));
   }
-  const byDate = WEBHOOK_SECRET_OK && !noticesHeld(missed);   // automatic payouts (on a date alone) only while Stripe's notices get through (or more are listed than one run reads)
+  const byDate = WEBHOOK_SECRET_OK && !noticesHeld(missed);   // automatic payouts (on a date alone) only while Stripe's notices get through (or more are listed than one run reads, or reads in its 4 seconds)
   const HELD = !WEBHOOK_SECRET_OK ? NO_NOTICES : byDate ? null : missedText(missed);
   if (!byDate) console.error("hourly job:", HELD);
   // "Stripe check failed" notes on unpaid Orders with no new failure for a day (each failure renews its note) or from
