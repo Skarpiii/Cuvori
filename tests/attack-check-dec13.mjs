@@ -469,7 +469,7 @@ await guard("N", async () => {
   const t = Date.UTC(2026, 11, 12, 9, 5, 0) / 1000;
   const txt = lib.missedText({ count: 3, oldest: t });
   vuln(!txt.includes("3 since 12 December 2026, 09:05 UTC") || txt.includes("or more"), `N9 the admin's note for 3 notices since 09:05 UTC on 12 December 2026 -> "${txt.slice(0, 120)}" (must: "3 since 12 December 2026, 09:05 UTC")`);
-  // (the whole list is read since update 75, 100 at a time: a count of 100 or more is exact, never "or more")
+  // (since update 75 the list is read 100 at a time; a count is given only when it was read to its end: exact, never "or more")
   const t100 = lib.missedText({ count: 100, oldest: t }), t99 = lib.missedText({ count: 99, oldest: t });
   vuln(!t100.includes(": 100 since") || !t99.includes(": 99 since") || /or more/.test(t100 + t99), `N10 100 notices, then 99 -> "${t100.slice(0, 70)}" / "${t99.slice(0, 70)}" (must: "100 since", "99 since": the count is exact)`);
   vuln(!/within 15 days/.test(txt) || /within 30 days/.test(txt), `N11 how long Stripe lets a notice be sent again, in the note -> ${(/within \d+ days/.exec(txt) || ["none"])[0]} (must: within 15 days, as Stripe's dashboard allows)`);

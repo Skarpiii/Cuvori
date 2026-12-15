@@ -3,7 +3,7 @@
 // ledger line; each rule broken on purpose, 26 of 106 breaks went unnoticed), and the check of update 74 the same day.
 // Each check below fails on the code that was on GitHub before this update (pricing-v2 bcaea1d), or on a break no test
 // noticed:
-// N1-N5 Stripe's list of notices not delivered to every destination is read to its end (it gives 100 at a time): a notice
+// N1-N5 Stripe's list of notices not delivered to every destination is read 100 at a time, not only its first 100: a notice
 //    Cuvori missed behind 100 that did reach it was not seen, and an Order was paid out on its date (lines 636-644); more
 //    than Cuvori can read holds the payouts too, and the admin page says so; the hourly run's last finding is replaced in
 //    one step, never removed first (lines 651-654); N6 the admin's note gives the exact count (never "or more")
@@ -90,14 +90,14 @@ await guard("N1", async () => {
   }
 });
 await guard("N6", async () => {
-  // 150 notices that never reached Cuvori: Stripe's whole list read, the admin's note says how many, exactly (check of update 75:
+  // 150 notices that never reached Cuvori: all 150 read, the admin's note says how many, exactly (check of update 75:
   // it still said "150 or more", as when only 100 could be read)
   STRIPE.events = []; DB.money_keys = DB.money_keys.filter(k => !String(k.scope).startsWith("notice-") && k.scope !== "hourly:notices_missed");
   for (let i = 0; i < 150; i++) STRIPE.events.push({ id: evId("cnt"), type: "charge.refunded", created: now() - 3600 - i * 60, pending_webhooks: 1 });
   const m = await lib.noticesNotReceived();
   const txt = lib.missedText(m), most = lib.missedText({ count: 2000, oldest: m.oldest });
   vuln(m.count !== 150 || m.more || !/: 150 since /.test(txt) || /or more/.test(txt + most),
-    `N6 150 notices that never reached Cuvori, Stripe's whole list read -> found ${m.count}${m.more ? " and more" : ""}; the admin's note: ${JSON.stringify(txt.slice(0, 70))}; for 2000 (the most one run reads): ${JSON.stringify(most.slice(42, 60))} (must: 150, said as "150 since", never "or more")`);
+    `N6 150 notices that never reached Cuvori, all of Stripe's list read -> found ${m.count}${m.more ? " and more" : ""}; the admin's note: ${JSON.stringify(txt.slice(0, 70))}; for 2000 (the most one run reads): ${JSON.stringify(most.slice(42, 60))} (must: 150, said as "150 since", never "or more")`);
 });
 await guard("N1c", async () => {
   // 150 undelivered notices that all reached Cuvori (another destination fails them all): none is missing
