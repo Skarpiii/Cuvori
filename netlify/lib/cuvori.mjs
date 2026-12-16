@@ -4183,8 +4183,12 @@ async function applyPaidSessionNow(s) {
       const fr = await fundRows(fresh);
       const counted = nz(fresh.funded_cents) - fr.reduce((a, f) => a + f.amount_cents, 0) - await othersCountedUnlined(fresh, s.payment_intent, fr);
       if (counted >= amount) {
-        // only the ledger line is missing; one writer (a second claim decides), and never twice
-        if (await claimScope(`ledger:${s.payment_intent}`)) { if (!(await topupRow())) await db.insert("order_payments", ledgerRow).catch(e => console.error("ledger", e.message)); }
+        // only the ledger line is missing; one writer (a second claim decides), and never twice. Written later than the
+        // payment, it is dated with Stripe's time of the payment, as every line added later is (countedTopupLine,
+        // repairFirstLine): an Order's payments are read oldest first, so money goes back from the latest one first (check
+        // of 15 December 2026: dated when it was written, after a later top-up's, a refund came from the earlier top-up first)
+        const late = stripeTime(charge.created) ? { created_at: stripeTime(charge.created) } : {};
+        if (await claimScope(`ledger:${s.payment_intent}`)) { if (!(await topupRow())) await db.insert("order_payments", { ...ledgerRow, ...late }).catch(e => console.error("ledger", e.message)); }
         // This top-up's own note goes only once its line is there. While the line is missing the Order says so, so the hourly
         // run adds it from Stripe's record (repairTopupLines) and the admin is told (check of 14 December 2026: the note went
         // whether the line was saved or not; the hourly run then never found an Order whose first payment was over 30 days
