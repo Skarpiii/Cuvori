@@ -19,8 +19,9 @@
 //    set up for, one about a freelancer's own Stripe account.
 // W5 Stripe can't be asked: what the last run found stays (still held back while it said notices were missing).
 // W6 the notices get through (Stripe sends them again): paid out on the next run, and the admin page's note goes.
-// W7 what Cuvori asks Stripe: undelivered events, the seven kinds, created between 15 days and 20 minutes ago, 100 at most.
-// W8 the seven kinds are SETUP.md's (Part 5, step 4), each one handled by the webhook.
+// W7 what Cuvori asks Stripe: undelivered events, the nine kinds (seven until the check of 17 December 2026, which added
+//    refund.updated and refund.failed: tests/attack-check-dec17.mjs), created between 15 days and 20 minutes ago, 100 at most.
+// W8 the nine kinds are SETUP.md's (Part 5, step 4), each one handled by the webhook.
 // W9 the notes of arrived notices are kept 16 days (the 15 days looked at, and a day), the hourly run's own note is not touched.
 // Run: node tests/attack-check-dec6.mjs   (TARGET=<folder> checks another copy)
 import fs from "node:fs";
@@ -45,7 +46,7 @@ const adminNotes = async (token = "tok_adm") => { const r = await call(fx.status
 const MISSED = /^Stripe's notices are not reaching Cuvori/;
 // a notice the webhook takes without side effects (a refund notice for a payment Cuvori does not know), with a given id
 const harmless = (id, secret) => signed({ id, type: "charge.refunded", data: { object: { id: "ch_unknown" + id.slice(-6), object: "charge", amount: 1000, amount_refunded: 0, currency: "eur", payment_intent: "pi_unknown" + id.slice(-6) } } }, secret);
-const SEVEN = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "charge.refunded", "charge.dispute.created", "charge.dispute.funds_withdrawn", "charge.dispute.closed", "charge.refund.updated"];
+const KINDS = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "charge.refunded", "charge.dispute.created", "charge.dispute.funds_withdrawn", "charge.dispute.closed", "charge.refund.updated", "refund.updated", "refund.failed"];
 
 // ---------- W0: the comments ----------
 {
@@ -92,7 +93,7 @@ await guard("W3", async () => {
 });
 
 // ---------- W4: what is not counted ----------
-for (const [what, args] of [["one on its way (5 minutes old)", ["charge.dispute.created", 300]], ["one older than 15 days", ["charge.dispute.created", 15 * 86400 + 3600]], ["a kind Cuvori's destination is not set up for (refund.failed)", ["refund.failed", 3600]],
+for (const [what, args] of [["one on its way (5 minutes old)", ["charge.dispute.created", 300]], ["one older than 15 days", ["charge.dispute.created", 15 * 86400 + 3600]], ["a kind Cuvori's destination is not set up for (payment_intent.succeeded; refund.failed was this example until the check of 17 December 2026 added it)", ["payment_intent.succeeded", 3600]],
   ["one about a freelancer's own Stripe account", ["charge.dispute.created", 3600, { account: "acct_1EditorAAAAAAAA" }]]])
   await guard(`W4 ${what}`, async () => {
     DB.money_keys.splice(0, DB.money_keys.length, ...DB.money_keys.filter(k => !k.scope.startsWith("hourly:")));
@@ -104,9 +105,9 @@ for (const [what, args] of [["one on its way (5 minutes old)", ["charge.dispute.
 // (and should Stripe ever answer with other kinds than those asked for, they still do not count)
 await guard("W4 Stripe answers with another kind anyway", async () => {
   DB.money_keys.splice(0, DB.money_keys.length, ...DB.money_keys.filter(k => !k.scope.startsWith("hourly:")));
-  hooks.stripe = async (path, method) => (path === "/events" && method === "GET" ? [200, { object: "list", data: [{ id: evId(), object: "event", type: "refund.failed", created: now() - 3600, pending_webhooks: 1 }], has_more: false }] : null);
+  hooks.stripe = async (path, method) => (path === "/events" && method === "GET" ? [200, { object: "list", data: [{ id: evId(), object: "event", type: "payment_intent.succeeded", created: now() - 3600, pending_webhooks: 1 }], has_more: false }] : null);
   const c = await due(); const j = await run(); hooks.stripe = null;
-  vuln(c.status !== "completed" || paid(c) !== 10000 || j.held, `W4 Stripe answers with an undelivered refund.failed although it was not asked for -> Order ${c.status}, paid ${paid(c)}, held: ${j.held ? "YES" : "no"} (must: paid out on its date)`);
+  vuln(c.status !== "completed" || paid(c) !== 10000 || j.held, `W4 Stripe answers with an undelivered payment_intent.succeeded although it was not asked for -> Order ${c.status}, paid ${paid(c)}, held: ${j.held ? "YES" : "no"} (must: paid out on its date)`);
 });
 
 // ---------- W5, W6: Stripe can't be asked; then the notices get through ----------
@@ -131,19 +132,19 @@ await guard("W7", async () => {
   const asked = STRIPE.eventsAsked[STRIPE.eventsAsked.length - 1] || "";
   const p = new URLSearchParams(asked), t = now();
   const types = [...p.keys()].filter(k => /^types\[\d*\]$/.test(k)).map(k => p.get(k));
-  const ok = p.get("delivery_success") === "false" && Math.abs(+p.get("created[gte]") - (t - 15 * 86400)) < 120 && Math.abs(+p.get("created[lte]") - (t - 20 * 60)) < 120 && p.get("limit") === "100" && JSON.stringify([...types].sort()) === JSON.stringify([...SEVEN].sort());
-  vuln(!asked || !ok, `W7 the hourly run asks Stripe -> ${asked ? `delivery_success=${p.get("delivery_success")}, created from ${t - +p.get("created[gte]")} to ${t - +p.get("created[lte]")} seconds ago, limit ${p.get("limit")}, ${types.length} kinds` : "NOTHING ASKED"} (must: false, 1296000 to 1200 seconds ago, 100, the seven kinds)`);
+  const ok = p.get("delivery_success") === "false" && Math.abs(+p.get("created[gte]") - (t - 15 * 86400)) < 120 && Math.abs(+p.get("created[lte]") - (t - 20 * 60)) < 120 && p.get("limit") === "100" && JSON.stringify([...types].sort()) === JSON.stringify([...KINDS].sort());
+  vuln(!asked || !ok, `W7 the hourly run asks Stripe -> ${asked ? `delivery_success=${p.get("delivery_success")}, created from ${t - +p.get("created[gte]")} to ${t - +p.get("created[lte]")} seconds ago, limit ${p.get("limit")}, ${types.length} kinds` : "NOTHING ASKED"} (must: false, 1296000 to 1200 seconds ago, 100, the nine kinds)`);
 });
 
-// ---------- W8: the seven kinds ----------
+// ---------- W8: the nine kinds ----------
 {
-  const setup = fs.readFileSync(root + "/SETUP.md", "utf8"), step = (setup.match(/Under \*\*All events\*\* tick these seven: ([^\n]*?)\(a refund that fails/) || [])[1] || "";
+  const setup = fs.readFileSync(root + "/SETUP.md", "utf8"), step = (setup.match(/Under \*\*All events\*\* tick these nine: ([^\n]*?)\(the last three: a refund that fails/) || [])[1] || "";
   const fromSetup = [...step.matchAll(/`([a-z_.]+)`/g)].map(m => m[1]);
   const hook = fs.readFileSync(root + "/netlify/functions/stripe-webhook.mjs", "utf8");
   const kinds = Array.isArray(lib.NOTICE_KINDS) ? lib.NOTICE_KINDS : [];
   const handled = kinds.filter(k => hook.includes(`"${k}"`) || (lib.OWN_NOTICES || []).includes(k));
-  vuln(fromSetup.length !== 7 || JSON.stringify([...kinds].sort()) !== JSON.stringify([...fromSetup].sort()) || handled.length !== kinds.length,
-    `W8 the kinds looked for -> ${kinds.length ? kinds.length + " kinds" : "NONE"}; SETUP.md Part 5 lists ${fromSetup.length}; the same: ${JSON.stringify([...kinds].sort()) === JSON.stringify([...fromSetup].sort()) ? "yes" : "NO"}; handled by the webhook: ${handled.length} of ${kinds.length} (must: the seven of SETUP.md, each handled)`);
+  vuln(fromSetup.length !== 9 || JSON.stringify([...kinds].sort()) !== JSON.stringify([...fromSetup].sort()) || handled.length !== kinds.length,
+    `W8 the kinds looked for -> ${kinds.length ? kinds.length + " kinds" : "NONE"}; SETUP.md Part 5 lists ${fromSetup.length}; the same: ${JSON.stringify([...kinds].sort()) === JSON.stringify([...fromSetup].sort()) ? "yes" : "NO"}; handled by the webhook: ${handled.length} of ${kinds.length} (must: the nine of SETUP.md, each handled)`);
 }
 
 // ---------- W9: how long the notes of arrived notices are kept ----------

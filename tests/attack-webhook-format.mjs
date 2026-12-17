@@ -84,14 +84,14 @@ for (const type of ["payment_intent.created", "customer.created", "invoice.paid"
   vuln(steps.length < 2, `W9 the SETUP.md steps that create the Stripe webhook were found (${steps.length}, must be 2: Part 5 step 4 and Part 15 item 3)`);
   for (const p of edits) {
     const name = p.replace(/\s+/g, " ").replace(/\*\*/g, "").slice(0, 60);
-    const missing = ["**Developers**", "**Webhooks**", "**Your account**", "**Connected accounts**", "**Edit destination** → **Select events**", "main--cuvori.netlify.app/.netlify/functions/stripe-webhook", "`charge.refund.updated`"].filter(w => !p.includes(w));
-    vuln(missing.length > 0, `W9b "${name}…" (adds an event to the destination already there) names Stripe's buttons, the address, which destination (Your account, not Connected accounts) and the event -> missing: ${JSON.stringify(missing)}`);
+    const missing = ["**Developers**", "**Webhooks**", "**Your account**", "**Connected accounts**", "**Edit destination** → **Select events**", "main--cuvori.netlify.app/.netlify/functions/stripe-webhook", "`charge.refund.updated`", "`refund.updated`", "`refund.failed`"].filter(w => !p.includes(w));
+    vuln(missing.length > 0, `W9b "${name}…" (adds events to the destination already there) names Stripe's buttons, the address, which destination (Your account, not Connected accounts) and the three refund events -> missing: ${JSON.stringify(missing)}`);
   }
   for (const p of steps) {
     const name = p.replace(/\s+/g, " ").replace(/\*\*/g, "").slice(0, 60);
     const missing = ["**Developers**", "**Webhooks**", "**+ Add destination**", "**Your account**", "**Snapshot**", "**Webhook endpoint**", "**Endpoint URL**", "**Create destination**", "**Signing secret**", "**Connected accounts**", "STRIPE_CONNECT_WEBHOOK_SECRET", "main--cuvori.netlify.app/.netlify/functions/stripe-webhook",
-      "`checkout.session.completed`", "`checkout.session.async_payment_succeeded`", "`charge.refunded`", "`charge.dispute.created`", "`charge.dispute.closed`", "`charge.refund.updated`", "`account.updated`"].filter(w => !p.includes(w));
-    vuln(missing.length > 0 || !/not \*\*Thin\*\*/.test(p), `W9 "${name}…" names Stripe's buttons, Snapshot (not Thin), the address, the five events and the connected-accounts one -> missing: ${JSON.stringify(missing)}${/not \*\*Thin\*\*/.test(p) ? "" : ' and "not Thin"'}`);
+      "`checkout.session.completed`", "`checkout.session.async_payment_succeeded`", "`charge.refunded`", "`charge.dispute.created`", "`charge.dispute.funds_withdrawn`", "`charge.dispute.closed`", "`charge.refund.updated`", "`refund.updated`", "`refund.failed`", "`account.updated`"].filter(w => !p.includes(w));
+    vuln(missing.length > 0 || !/not \*\*Thin\*\*/.test(p), `W9 "${name}…" names Stripe's buttons, Snapshot (not Thin), the address, the nine events and the connected-accounts one -> missing: ${JSON.stringify(missing)}${/not \*\*Thin\*\*/.test(p) ? "" : ' and "not Thin"'}`);
   }
 }
 
