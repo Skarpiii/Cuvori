@@ -615,9 +615,14 @@ export function verifyWebhook(rawBody, sigHeader, secret = WEBHOOK_SECRET, toler
 // its date (WEBHOOK_SECRET_OK holds that back only for a secret that can't be one). Each notice about Cuvori's own account
 // is written down when it arrives (noticeArrived, kept 16 days), and the hourly run asks Stripe which of its events did not
 // get through (noticesNotReceived): while some never reached Cuvori, nothing is paid out on a date, and the admin page says
-// so (noticesMissedNote). The kinds looked for are the seven Cuvori's destination is set up to receive (SETUP.md, Part 5,
-// step 4); the webhook handles a few more if they come.
-export const NOTICE_KINDS = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "charge.refunded", "charge.dispute.created", "charge.dispute.funds_withdrawn", "charge.dispute.closed", "charge.refund.updated"];
+// so (noticesMissedNote). The kinds looked for are the nine Cuvori's destination is set up to receive (SETUP.md, Part 5,
+// step 4). A refund that fails at Stripe afterwards comes as charge.refund.updated, refund.updated and refund.failed: Stripe's
+// refunds guide marks the first "Deprecated" ("Listen to refund.updated for updates on all refunds instead") and names
+// refund.failed for a refund that fails, and before API version 2024-10-28.acacia it sent the other two only for refunds
+// without a charge. So all three are looked for, and the webhook counts a refund once whichever of them arrives (check of
+// 17 December 2026: only charge.refund.updated was, so with Stripe no longer sending it a failed refund would never have
+// reached its Order).
+export const NOTICE_KINDS = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "charge.refunded", "charge.dispute.created", "charge.dispute.funds_withdrawn", "charge.dispute.closed", "charge.refund.updated", "refund.updated", "refund.failed"];
 // how far back a notice that never arrived counts: as long as Stripe lets you resend it (15 days; it lists a failed one for 30)
 const NOTICE_DAYS = 15, NOTICE_KEEP_MS = (NOTICE_DAYS + 1) * 86400e3;
 // Stripe lists 100 events at a time: up to 20 lists are read a run (2,000 notices), and no list is asked for once 4 seconds
