@@ -1,18 +1,24 @@
 // Check of 17-18 December 2026: lines 423-805 of netlify/lib/cuvori.mjs (FS_PREVIEW_VERSION to contractByPi). Each of their
-// rules and each of their lines was broken on purpose (277 breaks, each run against every test that reaches it); the breaks
-// no test noticed were each played out against the code. One is a fault of the code itself (Q1, fixed in this update); the
-// others are rules the code keeps but no check held, and each check below fails on its break and passes on the code:
-// Q1 (noticesNotReceived) Stripe's list of the notices not delivered everywhere whose "data" is not a list (an object, text,
-//    nothing) is an answer Cuvori cannot read: the payouts on a date wait, the admin page says so (in at most 400
+// rules, and each of their lines that can be broken on its own, was broken on purpose (277 breaks, each run against the
+// tests that reach it until one noticed it, and against all of them when none did); the breaks no test noticed were each
+// played out against the code. One is a fault of the code itself (Q1, fixed in update 81 and, for an answer that is not
+// JSON at all, in update 82); the others are rules the code keeps but no check held, and each check below fails on its
+// break and passes on the code:
+// Q1 (noticesNotReceived, stripeCall) Stripe answers its list of the notices not delivered everywhere with success (2xx), but
+//    in a form Cuvori cannot read: its "data" not a list (an object, text, nothing), or the whole answer not a JSON object
+//    (null, a list, a number, a web page, nothing at all). The payouts on a date wait, the admin page says so (in at most 400
 //    characters), the next run that cannot ask Stripe keeps them waiting, and they go once the list reads normally again.
-//    Before this update it was read as "nothing missed" and the Order due was paid out (10000) with no word: a chargeback
-//    whose notice never arrived would have been paid out to the freelancer
+//    Before update 81 the first kind was read as "nothing missed", and before update 82 the second as "Stripe not
+//    answering" with nothing found before: either way the Order due was paid out (10000) with no word, and a chargeback
+//    whose notice never arrived would have been paid out to the freelancer. Stripe not answering at all (no answer, or an
+//    error status such as 502 with a web page) is not an answer: what the last run found stands (Q1.12); so is an answer
+//    that can't be read to another question, the one about Cuvori's own Stripe account asked at a cold start (Q1.13)
 // Q2 (the same list) a list that says there is more, but whose last entry has no event id (Stripe refuses to go on from
 //    it: 400), or that has no entry at all: the payouts wait. Breaks: the next list asked from the bad id (Stripe's 400 was
 //    taken as "Stripe not answering", nothing found before, and the Order was paid out), or the list taken as ended
 // Q3 (the same list) 1,000 notices listed, one of them a chargeback that never arrived: the arrived ones are looked up in
 //    the database 100 at a time. Supabase refuses a request whose address and headers pass 16 KB (its docs: a 520); at
-//    1,000 a time the address was about 36,000 characters, the lookup was refused and the Order was paid out
+//    1,000 a time the address was 36,083 characters, the lookup was refused and the Order was paid out
 // Q4 (contractByPi) a chargeback on a top-up recorded before 25 September 2026 (no claim key "apply:<payment>"), also with
 //    Stripe not answering at that moment: the Order is found by the top-up's ledger line and frozen. Break (that lookup
 //    gone): "a payment with no Order", nothing frozen, or the notice refused (500) while Stripe did not answer
@@ -26,11 +32,22 @@
 //    currency): its fee is found. Break (the last character dropped): "eur" read as "eu", the fee never found
 // Q8 (stripeFileText) a Fees report of more than 100,000 characters (3,000 rows): the fee of the payment in its last row is
 //    found. Break (the file cut at 100,000 characters): never found, so at today's prices the card fee above Stripe's fee
-//    never went back to the client, and under the new prices Cuvori's cost was never recorded
-// Other breaks of these lines that no check noticed change only words of an admin note (lines 512, 514, 693, 695, and the start
-// time in the note of a list too long to read), or nothing at all, shown equal over the same inputs (lines 515,
-// 549, 597, 651, 752, 761; X8, T34, T60, T98, T123, T136, A15), or need a list of more than 2,000 notices or a database answer
-// that is not a list (lines 652, 781): see the report of the check.
+//    never went back to the client (0 of 1.95 in the check of update 81), and under the new prices Cuvori's cost was never
+//    recorded
+// The other breaks no check noticed:
+// - change only words of an admin note: lines 512, 514, 693, 695, and A12 (the start time in the note of a list too long
+//   to read);
+// - give the same results as the code over the same inputs: lines 515, 549, 597, 651, 761, and X8, T28, T49, T50 (0 of
+//   80,000 Fees reports read differently), T60, T123, T136, A15;
+// - differ only where Cuvori never is: T34 (a "decline code" Stripe does not have, equal to one of Cuvori's error codes:
+//   409 instead of 500, the same end), T98 (the process stopped for 5 seconds between two of its lines), line 752 (every
+//   database answer cut at 1,000 rows: one more question to Stripe, nothing written twice), lines 652 and 781 (more than
+//   2,000 notices, or a database answer that is not a list);
+// - A6 (an empty database answer read as unreadable: the first payment page after a switch between test and live mode
+//   failed once, the next press worked) has no check yet.
+// In the check of update 81, four breaks of its own lines gave the same results as the code on every answer Stripe can give
+// (they differ only for a finding written into the database by hand), and one, the note's words "so automatic payouts
+// wait", is held by Q1 since update 82.
 // Run: node tests/attack-check-dec18.mjs   (TARGET=<folder> checks another copy)
 import crypto from "node:crypto";
 
@@ -43,12 +60,14 @@ const vuln = (cond, m) => out.push((cond ? "VULNERABLE " : "safe       ") + m);
 const logs = []; console.error = (...a) => logs.push(a.map(String).join(" ").slice(0, 300));
 STRIPE.balance = 50_000_000_000;
 // the network between Cuvori and Stripe or the database: an address the database refuses for its length (Supabase's 16 KB),
-// and one payout whose answer comes back empty (made at Stripe, or not)
-const NET = { dbLimit: 0, refused: 0, payout: null, hit: 0 };
+// one payout whose answer comes back empty (made at Stripe, or not), and Stripe's whole answer to its list of notices
+const NET = { dbLimit: 0, refused: 0, payout: null, hit: 0, events: null, account: 0 };
 const innerFetch = globalThis.fetch;
 globalThis.fetch = async (url, init = {}) => {
   const s = String(url), u = new URL(s);
   if (NET.dbLimit && u.pathname.startsWith("/rest/v1/") && s.length > NET.dbLimit) { NET.refused++; return new Response("<html>520: Web server is returning an unknown error</html>", { status: 520, headers: { "content-type": "text/html" } }); }
+  if (NET.account > 0 && u.hostname === "api.stripe.com" && u.pathname === "/v1/account") { NET.account--; return new Response("<html><body>Service temporarily unavailable</body></html>", { status: 200, headers: { "content-type": "text/html" } }); }
+  if (NET.events && u.hostname === "api.stripe.com" && u.pathname === "/v1/events") return new Response(NET.events.body, { status: NET.events.status, headers: { "content-type": NET.events.type || "application/json" } });
   if (NET.payout && u.hostname === "api.stripe.com" && u.pathname === "/v1/transfers" && String(init.method || "GET") === "POST") {
     const how = NET.payout; NET.payout = null; NET.hit++;
     if (how.made) await innerFetch(url, init);
@@ -56,7 +75,7 @@ globalThis.fetch = async (url, init = {}) => {
   }
   return innerFetch(url, init);
 };
-const guard = async (name, fn) => { try { await fn(); } catch (e) { out.push(`VULNERABLE ${name}: the check itself stopped: ${String(e && e.stack || e).slice(0, 300)}`); } finally { reset(); V56.on = false; NET.dbLimit = 0; NET.refused = 0; NET.payout = null; NET.hit = 0; } };
+const guard = async (name, fn) => { try { await fn(); } catch (e) { out.push(`VULNERABLE ${name}: the check itself stopped: ${String(e && e.stack || e).slice(0, 300)}`); } finally { reset(); V56.on = false; NET.dbLimit = 0; NET.refused = 0; NET.payout = null; NET.hit = 0; NET.events = null; NET.account = 0; } };
 const now = () => Math.floor(Date.now() / 1000);
 const hourly = async () => (await call(fx.autoRelease, req("POST", "x", {}))).json || {};
 const adminNotes = async () => ((await call(fx.status, req("GET", "x", { token: "tok_adm" }))).json || {}).settingsNotes || [];
@@ -73,15 +92,18 @@ const listOf = (answer) => async (path, method) => (path === "/events" && method
 const stripeDown = async (path, method) => (path === "/events" && method === "GET" ? [500, { error: { type: "api_error", message: "An error occurred with our connection to Stripe." } }] : null);
 
 await guard("Q1", async () => {
-  const UNREAD = /form Cuvori cannot read/;
+  const UNREAD = /form Cuvori cannot read, so automatic payouts wait\./;
   const cases = [["its data an object, no more listed", { object: "list", data: {}, has_more: false }], ["its data an object, more listed", { object: "list", data: {}, has_more: true }],
     ["its data a text", { object: "list", data: "evt_1AbCdEfGhIjK", has_more: false }], ["its data null", { object: "list", data: null, has_more: false }], ["no data at all", { object: "list", has_more: false }]];
+  // the whole answer not a JSON object, with success (200)
+  for (const [what, body, type] of [["null", "null"], ["a list", "[]"], ["a number", "5"], ["a web page", "<html><body>Service temporarily unavailable</body></html>", "text/html"], ["nothing at all", ""]])
+    cases.push([`the whole answer ${what}, status 200`, { body, type }]);
   for (const [i, [what, answer]] of cases.entries()) {
     clearNotices();
-    hooks.stripe = listOf(answer);
-    const x = await dueOrder(); const j = await hourly(); const note = (await adminNotes())[0] || "";
+    if (answer.body !== undefined) { hooks.stripe = null; NET.events = { status: 200, body: answer.body, type: answer.type }; } else { NET.events = null; hooks.stripe = listOf(answer); }
+    const x = await dueOrder(); const j = await hourly(); NET.events = null; const note = (await adminNotes())[0] || "";
     vuln(!j.held || x.released_cents !== 0 || x.status !== "delivered" || !UNREAD.test(note) || note.length > 400,
-      `Q1.${i + 1} Stripe's list of notices not delivered everywhere, ${what} -> held ${j.held ? "yes" : "no"}; the Order due ${x.status}, paid out ${x.released_cents}; the admin page's first note (${note.length} characters): ${JSON.stringify(note.slice(0, 90))} (must: held, nothing paid out, a note saying the list could not be read, at most 400 characters)`);
+      `Q1.${i < 5 ? i + 1 : i + 2} Stripe's list of notices not delivered everywhere, ${what} -> held ${j.held ? "yes" : "no"}; the Order due ${x.status}, paid out ${x.released_cents}; the admin page's first note (${note.length} characters): ${JSON.stringify(note.slice(0, 90))} (must: held, nothing paid out, a note saying the list could not be read and payouts wait, at most 400 characters)`);
     if (i > 0) continue;
     // the next hourly run can't ask Stripe: what the last one found holds the payouts still; then the list reads normally
     hooks.stripe = stripeDown;
@@ -91,6 +113,21 @@ await guard("Q1", async () => {
     vuln(!j2.held || !UNREAD.test(note2) || paid2 !== 0 || j3.held || x.released_cents !== 10000 || notes3.some(n => UNREAD.test(n)),
       `Q1.6 after that, a run that can't ask Stripe -> held ${j2.held ? "yes" : "no"}, paid out ${paid2}, the note: ${JSON.stringify(note2.slice(0, 60))}; then a run whose list reads normally, nothing missing -> held ${j3.held ? "yes" : "no"}, paid out ${x.released_cents}, the note still there: ${notes3.some(n => UNREAD.test(n))} (must: held with the same note, then 10000 paid out and the note gone)`);
   }
+  // the boundary: Stripe not answering (an error status, its page not JSON) is not an answer: what the last run found stands
+  const gateway = { status: 502, body: "<html><body>502 Bad Gateway</body></html>", type: "text/html" };
+  clearNotices(); hooks.stripe = null; NET.events = gateway;
+  const y = await dueOrder(); const jy = await hourly(); NET.events = null;
+  clearNotices(); NET.events = { status: 200, body: "null" };
+  const z = await dueOrder(); const jz1 = await hourly(); NET.events = gateway; const jz2 = await hourly(); NET.events = null;
+  const noteZ = (await adminNotes())[0] || "";
+  vuln(jy.held || y.released_cents !== 10000 || !jz1.held || !jz2.held || z.released_cents !== 0 || !UNREAD.test(noteZ),
+    `Q1.12 Stripe not answering (502 with a web page) -> with nothing found before: held ${jy.held ? "yes" : "no"}, the Order due paid out ${y.released_cents}; after a run whose answer could not be read: held ${jz2.held ? "yes" : "no"}, paid out ${z.released_cents}, the note: ${JSON.stringify(noteZ.slice(0, 60))} (must: the last run's finding stands: 10000 paid out the first time; held, nothing paid out and the note kept the second)`);
+  // the answer that can't be read is Stripe's answer about Cuvori's own account (asked once, at a cold start, before the list)
+  clearNotices(); hooks.stripe = null;
+  const w = await dueOrder(); lib.forgetStripeMode(); NET.account = 1;
+  const jw = await hourly(); const notesW = await adminNotes(); const left = NET.account; NET.account = 0;
+  vuln(left !== 0 || jw.held || w.released_cents !== 10000 || notesW.some(n => UNREAD.test(n)),
+    `Q1.13 Stripe's answer about Cuvori's own account unreadable once (200, a web page) at a cold start, nothing found before -> asked ${1 - left}x; held ${jw.held ? "yes" : "no"}; the Order due paid out ${w.released_cents}; a note saying the list could not be read: ${notesW.some(n => UNREAD.test(n)) ? "yes" : "no"} (must: not the list's answer: the last run's finding stands, 10000 paid out, no such note)`);
 });
 
 await guard("Q2", async () => {
@@ -171,7 +208,7 @@ await guard("Q6", async () => {
     NET.payout = how; NET.hit = 0;
     await hourly();
     const key = DB.money_keys.some(k => String(k.scope).startsWith("transfer:" + x.id));
-    runs.push({ code: how.status, made: how.made, hit: NET.hit, status: x.status, paid: x.released_cents, made: STRIPE.transfers.length - t0, note: /could not be read/.test(String(x.money_error || "")), key });
+    runs.push({ code: how.status, hit: NET.hit, status: x.status, paid: x.released_cents, made: STRIPE.transfers.length - t0, note: /could not be read/.test(String(x.money_error || "")), key });
     hooks.stripe = null;
   }
   vuln(runs.some(r => r.hit !== 1 || r.status === "completed" || r.paid !== 0 || !r.note || !r.key),
