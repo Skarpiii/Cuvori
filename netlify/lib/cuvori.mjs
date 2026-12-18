@@ -461,11 +461,12 @@ async function stripeCall(method, path, body, opts = {}) {
     const x = new Error(`Could not reach the payment provider (${why})`); x.network = true; throw x;
   }
   // An answer that can't be read, or is not a JSON object: what Stripe did is not known. unreadableAt (the path) marks one
-  // that came with a success status (2xx): an answer, not Stripe not answering (noticesNotReceived never reads such an answer
-  // to its list as "nothing missed"; check of 18 December 2026)
+  // that came whole with a success status (2xx): an answer, not Stripe not answering (noticesNotReceived never reads such an
+  // answer to its list as "nothing missed"; checks of 18 December 2026). One that breaks off or stalls while it is being read
+  // (the connection cut, the 8-second limit: not a SyntaxError) is Stripe not answering, as SETUP.md Part 5 says.
   let data;
   try { data = await r.json(); }
-  catch { const e = new Error("Unreadable payment provider response"); e.outcomeUnknown = true; e.status = r.status; if (r.ok) e.unreadableAt = path; throw e; }
+  catch (err) { const e = new Error("Unreadable payment provider response"); e.outcomeUnknown = true; e.status = r.status; if (r.ok && err && err.name === "SyntaxError") e.unreadableAt = path; throw e; }
   if (!data || typeof data !== "object" || Array.isArray(data)) { const e = new Error("Invalid payment provider response"); e.outcomeUnknown = true; if (r.ok) e.unreadableAt = path; throw e; }
   if (!r.ok) { const e = new Error((data.error && data.error.message) || "Stripe error"); e.stripe = data.error || {}; e.status = r.status; e.shouldRetry = r.headers.get("Stripe-Should-Retry") === "true"; e.replayed = r.headers.get("Idempotent-Replayed") === "true"; throw e; }
   if (r.headers.get("Idempotent-Replayed") === "true") data[REPLAYED] = true;
@@ -653,8 +654,9 @@ export const noticeArrived = (event) => (event && isStripeId(event.id)
 // slow: true: the payouts on a date wait then too, and the admin page says why. A success (2xx) whose data is not a list, or
 // whose whole answer is not a JSON object (null, a list, a web page, nothing), is an answer Cuvori cannot read: the same with
 // odd: true (checks of 18 December 2026: the first was read as "nothing missed", the second as Stripe not answering, and with
-// nothing found before the Order due was paid out on its date). Stripe or the database not answering (no answer, or an error
-// status) is thrown, and the hourly run goes by what the last run found.
+// nothing found before the Order due was paid out on its date). Stripe or the database not answering (no answer, an error
+// status, or an answer that breaks off or stalls while it is being read) is thrown, and the hourly run goes by what the
+// last run found.
 export async function noticesNotReceived(at = Date.now()) {
   const s = Math.floor(at / 1000), t0 = performance.now();
   const evs = []; let after = null, more = false, slow = false, odd = false;
