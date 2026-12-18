@@ -460,10 +460,13 @@ async function stripeCall(method, path, body, opts = {}) {
     const why = e && e.name === "TimeoutError" ? "no answer within 8 seconds" : code || (e && e.message === "fetch failed" ? "no connection" : "the request could not be sent");
     const x = new Error(`Could not reach the payment provider (${why})`); x.network = true; throw x;
   }
+  // An answer that can't be read, or is not a JSON object: what Stripe did is not known. unreadableAt (the path) marks one
+  // that came with a success status (2xx): an answer, not Stripe not answering (noticesNotReceived never reads such an answer
+  // to its list as "nothing missed"; check of 18 December 2026)
   let data;
   try { data = await r.json(); }
-  catch { const e = new Error("Unreadable payment provider response"); e.outcomeUnknown = true; e.status = r.status; throw e; }
-  if (!data || typeof data !== "object" || Array.isArray(data)) { const e = new Error("Invalid payment provider response"); e.outcomeUnknown = true; throw e; }
+  catch { const e = new Error("Unreadable payment provider response"); e.outcomeUnknown = true; e.status = r.status; if (r.ok) e.unreadableAt = path; throw e; }
+  if (!data || typeof data !== "object" || Array.isArray(data)) { const e = new Error("Invalid payment provider response"); e.outcomeUnknown = true; if (r.ok) e.unreadableAt = path; throw e; }
   if (!r.ok) { const e = new Error((data.error && data.error.message) || "Stripe error"); e.stripe = data.error || {}; e.status = r.status; e.shouldRetry = r.headers.get("Stripe-Should-Retry") === "true"; e.replayed = r.headers.get("Idempotent-Replayed") === "true"; throw e; }
   if (r.headers.get("Idempotent-Replayed") === "true") data[REPLAYED] = true;
   return data;
@@ -647,15 +650,19 @@ export const noticeArrived = (event) => (event && isStripeId(event.id)
 // a chargeback's notice Cuvori never got, behind 100 that it did get, was not seen and the Order was paid out on its date).
 // { count, oldest } (oldest: Stripe's time of the oldest, in seconds); when the list goes on beyond NOTICE_PAGES lists,
 // { count, oldest: the 15 days' start, more: true }, and when it goes on beyond what NOTICE_READ_MS allows, the same with
-// slow: true: the payouts on a date wait then too, and the admin page says why. An answer whose data is not a list is one
-// Cuvori cannot read: the same with odd: true (check of 18 December 2026: it was read as "nothing missed", and the Order due
-// was paid out on its date). Stripe or the database not answering is thrown.
+// slow: true: the payouts on a date wait then too, and the admin page says why. A success (2xx) whose data is not a list, or
+// whose whole answer is not a JSON object (null, a list, a web page, nothing), is an answer Cuvori cannot read: the same with
+// odd: true (checks of 18 December 2026: the first was read as "nothing missed", the second as Stripe not answering, and with
+// nothing found before the Order due was paid out on its date). Stripe or the database not answering (no answer, or an error
+// status) is thrown, and the hourly run goes by what the last run found.
 export async function noticesNotReceived(at = Date.now()) {
   const s = Math.floor(at / 1000), t0 = performance.now();
   const evs = []; let after = null, more = false, slow = false, odd = false;
   for (let page = 0; page < NOTICE_PAGES; page++) {
     if (page > 0 && performance.now() - t0 > NOTICE_READ_MS) { slow = true; break; }   // its time is up: the rest is not read
-    const list = await stripe("GET", "/events", { delivery_success: false, types: NOTICE_KINDS, created: { gte: s - NOTICE_DAYS * 86400, lte: s - 20 * 60 }, limit: 100, ...(after ? { starting_after: after } : {}) });
+    let list;
+    try { list = await stripe("GET", "/events", { delivery_success: false, types: NOTICE_KINDS, created: { gte: s - NOTICE_DAYS * 86400, lte: s - 20 * 60 }, limit: 100, ...(after ? { starting_after: after } : {}) }); }
+    catch (e) { if (e && e.unreadableAt === "/events") { odd = true; more = true; break; } throw e; }   // a success that can't be read
     if (!list || !Array.isArray(list.data)) { odd = true; more = true; break; }   // not a list: never "nothing missed"
     const data = list.data;
     evs.push(...data);
