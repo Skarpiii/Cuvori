@@ -428,8 +428,10 @@ export const fsPreview = () => { const v = env("STRIPE_PREVIEW_VERSION").toLower
 export const fsVersion = () => `${fsPreview()}; allocated_funds_preview=v1`;
 export const segregationOn = () => env("STRIPE_FUNDS_SEGREGATION").toLowerCase() === "on";
 // Where a payment asks to be held apart: on Stripe's payment page ("checkout", the default), or, should Stripe's page turn
-// the parameter down, on the card hold just before Cuvori charges it ("capture"). Stripe's docs show neither; a test
-// payment in the sandbox decides (SETUP.md Part 22).
+// the parameter down, on the card hold just before Cuvori charges it ("capture"). Stripe's guide shows the request only
+// when the PaymentIntent is created ("allocated_funds[enabled]=true"; "At payment capture, Stripe allocates the funds") and
+// does not mention its payment page (Checkout) or a change of the PaymentIntent before it is charged, so a test payment in
+// the sandbox decides which of the two Stripe takes (SETUP.md Part 22; guide read 18 December 2026).
 export const fsWhere = () => (env("STRIPE_FS_WHERE").toLowerCase() === "capture" ? "capture" : "checkout");
 // Stripe holds apart only payments by Visa, Mastercard, American Express and Discover cards. The page blocks the one card
 // network Stripe lets it block that has others (Discover Global Network: Diners, JCB, UnionPay, Elo — and Discover with
@@ -645,14 +647,17 @@ export const noticeArrived = (event) => (event && isStripeId(event.id)
 // a chargeback's notice Cuvori never got, behind 100 that it did get, was not seen and the Order was paid out on its date).
 // { count, oldest } (oldest: Stripe's time of the oldest, in seconds); when the list goes on beyond NOTICE_PAGES lists,
 // { count, oldest: the 15 days' start, more: true }, and when it goes on beyond what NOTICE_READ_MS allows, the same with
-// slow: true: the payouts on a date wait then too, and the admin page says why. Stripe or the database not answering is thrown.
+// slow: true: the payouts on a date wait then too, and the admin page says why. An answer whose data is not a list is one
+// Cuvori cannot read: the same with odd: true (check of 18 December 2026: it was read as "nothing missed", and the Order due
+// was paid out on its date). Stripe or the database not answering is thrown.
 export async function noticesNotReceived(at = Date.now()) {
   const s = Math.floor(at / 1000), t0 = performance.now();
-  const evs = []; let after = null, more = false, slow = false;
+  const evs = []; let after = null, more = false, slow = false, odd = false;
   for (let page = 0; page < NOTICE_PAGES; page++) {
     if (page > 0 && performance.now() - t0 > NOTICE_READ_MS) { slow = true; break; }   // its time is up: the rest is not read
     const list = await stripe("GET", "/events", { delivery_success: false, types: NOTICE_KINDS, created: { gte: s - NOTICE_DAYS * 86400, lte: s - 20 * 60 }, limit: 100, ...(after ? { starting_after: after } : {}) });
-    const data = list && Array.isArray(list.data) ? list.data : [];
+    if (!list || !Array.isArray(list.data)) { odd = true; more = true; break; }   // not a list: never "nothing missed"
+    const data = list.data;
     evs.push(...data);
     more = !!(list && list.has_more === true);
     const last = data[data.length - 1];
@@ -664,23 +669,24 @@ export async function noticesNotReceived(at = Date.now()) {
   for (let i = 0; i < own.length; i += 100)
     for (const r of ((await db.select("money_keys", `scope=in.(${own.slice(i, i + 100).map(e => q(NOTICE_SCOPE + e.id)).join(",")})&select=scope`)) || [])) seen.add(r.scope);
   const missed = own.filter(e => !seen.has(NOTICE_SCOPE + e.id));
-  if (more) return { count: missed.length, oldest: s - NOTICE_DAYS * 86400, more: true, ...(slow ? { slow: true } : {}) };
+  if (more) return { count: missed.length, oldest: s - NOTICE_DAYS * 86400, more: true, ...(slow ? { slow: true } : {}), ...(odd ? { odd: true } : {}) };
   return { count: missed.length, oldest: missed.length ? Math.min(...missed.map(e => (Number.isSafeInteger(e.created) ? e.created : s))) : null };
 }
 // What the hourly run last found, kept while notices are missing: a run that can't ask Stripe holds back the payouts on a date
 // still, and the admin page reads it (stripe-status, for an admin only). Stripe's ids are never in it: a count and a time
-// (and "more" when Stripe listed more than Cuvori reads, "slow" when it could not all be read in time).
+// (and "more" when Stripe listed more than Cuvori reads, "slow" when it could not all be read in time, "odd" when its answer
+// could not be read).
 export const noticesHeld = (m) => !!m && (m.count > 0 || m.more === true);
 export async function noticesMissedSeen() {
   const r = await db.one("money_keys", `scope=eq.${q(MISSED_SCOPE)}&select=key`);
-  try { const m = r ? JSON.parse(r.key) : null; return m && Number.isSafeInteger(m.count) && m.count >= 0 && Number.isSafeInteger(m.oldest) && (m.more === undefined || m.more === true) && (m.slow === undefined || (m.slow === true && m.more === true)) && noticesHeld(m) ? m : null; } catch { return null; }
+  try { const m = r ? JSON.parse(r.key) : null; return m && Number.isSafeInteger(m.count) && m.count >= 0 && Number.isSafeInteger(m.oldest) && (m.more === undefined || m.more === true) && (m.slow === undefined || (m.slow === true && m.more === true)) && (m.odd === undefined || m.odd === true) && noticesHeld(m) ? m : null; } catch { return null; }
 }
 // Saved in one step: written over the last finding, never removed first (check of 13 December 2026: removed, then the write of
 // the new finding refused, the next run that could not ask Stripe found nothing held and paid out on a date); removed only
 // when nothing is missing.
 export async function noticesMissedSave(m) {
   if (!noticesHeld(m)) { await db.remove("money_keys", `scope=eq.${q(MISSED_SCOPE)}`); return; }
-  const key = JSON.stringify({ count: m.count, oldest: m.oldest, ...(m.more ? { more: true } : {}), ...(m.more && m.slow ? { slow: true } : {}) });
+  const key = JSON.stringify({ count: m.count, oldest: m.oldest, ...(m.more ? { more: true } : {}), ...(m.more && m.slow ? { slow: true } : {}), ...(m.more && m.odd ? { odd: true } : {}) });
   const rows = await db.update("money_keys", `scope=eq.${q(MISSED_SCOPE)}`, { key });
   if (rows && rows.length) return;
   await db.insert("money_keys", { scope: MISSED_SCOPE, key }).catch(async (e) => { if (!e || e.status !== 409) throw e; await db.update("money_keys", `scope=eq.${q(MISSED_SCOPE)}`, { key }); });
@@ -689,7 +695,9 @@ export async function noticesMissedSave(m) {
 export const noticesForget = () => db.remove("money_keys", `scope=like.${q(NOTICE_SCOPE)}*&created_at=lt.${q(new Date(Date.now() - NOTICE_KEEP_MS).toISOString())}`);
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const utcTime = (secs) => { const d = new Date(secs * 1000); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC`; };
-export const missedText = (m) => (m.more && m.slow
+export const missedText = (m) => (m.more && m.odd
+  ? `Stripe's list of Cuvori's notices (payments, refunds, chargebacks) not delivered everywhere came back in a form Cuvori cannot read, so automatic payouts wait. The hourly run asks again every hour and pays out once the list reads normally; if this note is still here tomorrow, ask for help.`
+  : m.more && m.slow
   ? `Stripe's list of Cuvori's notices (payments, refunds, chargebacks) not delivered everywhere since ${utcTime(m.oldest)} is too long to read in the hourly run's ${NOTICE_READ_MS / 1000} seconds, so automatic payouts wait. Most likely another destination keeps failing (an old one): switch it off in Stripe → Workbench → Webhooks. If it is Cuvori's own, correct STRIPE_WEBHOOK_SECRET in Netlify and rebuild main.`
   : m.more
   ? `Stripe lists more than ${NOTICE_PAGES * 100} of Cuvori's notices (payments, refunds, chargebacks) since ${utcTime(m.oldest)} as not delivered everywhere: too many for Cuvori to check, so automatic payouts wait. Most likely another destination keeps failing (an old one): switch it off in Stripe → Workbench → Webhooks. If it is Cuvori's own, correct STRIPE_WEBHOOK_SECRET in Netlify and rebuild main.`
