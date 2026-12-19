@@ -656,15 +656,21 @@ export const noticeArrived = (event) => (event && isStripeId(event.id)
 // odd: true (checks of 18 December 2026: the first was read as "nothing missed", the second as Stripe not answering, and with
 // nothing found before the Order due was paid out on its date). Stripe or the database not answering (no answer, an error
 // status, or an answer that breaks off or stalls while it is being read) is thrown, and the hourly run goes by what the
-// last run found.
+// last run found; but when Stripe stops answering after the first page, and the pages read show notices that never reached
+// Cuvori: { count (at least), oldest, part: true }, and the payouts on a date wait (check of 18 December 2026: what the first
+// page showed was set aside, and with nothing found before the Order due was paid out despite a missed chargeback).
 export async function noticesNotReceived(at = Date.now()) {
   const s = Math.floor(at / 1000), t0 = performance.now();
-  const evs = []; let after = null, more = false, slow = false, odd = false;
+  const evs = []; let after = null, more = false, slow = false, odd = false, broke = null;
   for (let page = 0; page < NOTICE_PAGES; page++) {
     if (page > 0 && performance.now() - t0 > NOTICE_READ_MS) { slow = true; break; }   // its time is up: the rest is not read
     let list;
     try { list = await stripe("GET", "/events", { delivery_success: false, types: NOTICE_KINDS, created: { gte: s - NOTICE_DAYS * 86400, lte: s - 20 * 60 }, limit: 100, ...(after ? { starting_after: after } : {}) }); }
-    catch (e) { if (e && e.unreadableAt === "/events") { odd = true; more = true; break; } throw e; }   // a success that can't be read
+    catch (e) {
+      if (e && e.unreadableAt === "/events") { odd = true; more = true; break; }   // a success that can't be read
+      if (page === 0) throw e;                                       // Stripe not answering: the last run's finding stands
+      broke = e; break;                                              // a later page: what the pages read show still counts
+    }
     if (!list || !Array.isArray(list.data)) { odd = true; more = true; break; }   // not a list: never "nothing missed"
     const data = list.data;
     evs.push(...data);
@@ -678,24 +684,28 @@ export async function noticesNotReceived(at = Date.now()) {
   for (let i = 0; i < own.length; i += 100)
     for (const r of ((await db.select("money_keys", `scope=in.(${own.slice(i, i + 100).map(e => q(NOTICE_SCOPE + e.id)).join(",")})&select=scope`)) || [])) seen.add(r.scope);
   const missed = own.filter(e => !seen.has(NOTICE_SCOPE + e.id));
+  if (broke) {
+    if (!missed.length) throw broke;
+    return { count: missed.length, oldest: Math.min(...missed.map(e => (Number.isSafeInteger(e.created) ? e.created : s))), part: true };
+  }
   if (more) return { count: missed.length, oldest: s - NOTICE_DAYS * 86400, more: true, ...(slow ? { slow: true } : {}), ...(odd ? { odd: true } : {}) };
   return { count: missed.length, oldest: missed.length ? Math.min(...missed.map(e => (Number.isSafeInteger(e.created) ? e.created : s))) : null };
 }
 // What the hourly run last found, kept while notices are missing: a run that can't ask Stripe holds back the payouts on a date
 // still, and the admin page reads it (stripe-status, for an admin only). Stripe's ids are never in it: a count and a time
 // (and "more" when Stripe listed more than Cuvori reads, "slow" when it could not all be read in time, "odd" when its answer
-// could not be read).
+// could not be read, "part" when Stripe stopped answering part-way and the count is at least that).
 export const noticesHeld = (m) => !!m && (m.count > 0 || m.more === true);
 export async function noticesMissedSeen() {
   const r = await db.one("money_keys", `scope=eq.${q(MISSED_SCOPE)}&select=key`);
-  try { const m = r ? JSON.parse(r.key) : null; return m && Number.isSafeInteger(m.count) && m.count >= 0 && Number.isSafeInteger(m.oldest) && (m.more === undefined || m.more === true) && (m.slow === undefined || (m.slow === true && m.more === true)) && (m.odd === undefined || m.odd === true) && noticesHeld(m) ? m : null; } catch { return null; }
+  try { const m = r ? JSON.parse(r.key) : null; return m && Number.isSafeInteger(m.count) && m.count >= 0 && Number.isSafeInteger(m.oldest) && (m.more === undefined || m.more === true) && (m.slow === undefined || (m.slow === true && m.more === true)) && (m.odd === undefined || m.odd === true) && (m.part === undefined || (m.part === true && m.more === undefined)) && noticesHeld(m) ? m : null; } catch { return null; }
 }
 // Saved in one step: written over the last finding, never removed first (check of 13 December 2026: removed, then the write of
 // the new finding refused, the next run that could not ask Stripe found nothing held and paid out on a date); removed only
 // when nothing is missing.
 export async function noticesMissedSave(m) {
   if (!noticesHeld(m)) { await db.remove("money_keys", `scope=eq.${q(MISSED_SCOPE)}`); return; }
-  const key = JSON.stringify({ count: m.count, oldest: m.oldest, ...(m.more ? { more: true } : {}), ...(m.more && m.slow ? { slow: true } : {}), ...(m.more && m.odd ? { odd: true } : {}) });
+  const key = JSON.stringify({ count: m.count, oldest: m.oldest, ...(m.more ? { more: true } : {}), ...(m.more && m.slow ? { slow: true } : {}), ...(m.more && m.odd ? { odd: true } : {}), ...(m.part && !m.more ? { part: true } : {}) });
   const rows = await db.update("money_keys", `scope=eq.${q(MISSED_SCOPE)}`, { key });
   if (rows && rows.length) return;
   await db.insert("money_keys", { scope: MISSED_SCOPE, key }).catch(async (e) => { if (!e || e.status !== 409) throw e; await db.update("money_keys", `scope=eq.${q(MISSED_SCOPE)}`, { key }); });
@@ -708,13 +718,15 @@ export const missedText = (m) => (m.more && m.odd
   ? `Stripe's list of Cuvori's notices (payments, refunds, chargebacks) not delivered everywhere came back in a form Cuvori cannot read, so automatic payouts wait. The hourly run asks again every hour and pays out once the list reads normally; if this note is still here tomorrow, ask for help.`
   : m.more && m.slow
   ? `Stripe's list of Cuvori's notices (payments, refunds, chargebacks) not delivered everywhere since ${utcTime(m.oldest)} is too long to read in the hourly run's ${NOTICE_READ_MS / 1000} seconds, so automatic payouts wait. Most likely another destination keeps failing (an old one): switch it off in Stripe → Workbench → Webhooks. If it is Cuvori's own, correct STRIPE_WEBHOOK_SECRET in Netlify and rebuild main.`
+  : m.part && !m.more
+  ? `Stripe's notices are not reaching Cuvori: at least ${m.count} since ${utcTime(m.oldest)} (payments, refunds, chargebacks) failed, and Stripe stopped answering before the rest of its list was read, so automatic payouts wait. Most likely STRIPE_WEBHOOK_SECRET in Netlify is not the destination's own signing secret: correct it, rebuild main, then resend the failed ones within 15 days.`
   : m.more
   ? `Stripe lists more than ${NOTICE_PAGES * 100} of Cuvori's notices (payments, refunds, chargebacks) since ${utcTime(m.oldest)} as not delivered everywhere: too many for Cuvori to check, so automatic payouts wait. Most likely another destination keeps failing (an old one): switch it off in Stripe → Workbench → Webhooks. If it is Cuvori's own, correct STRIPE_WEBHOOK_SECRET in Netlify and rebuild main.`
   : `Stripe's notices are not reaching Cuvori: ${m.count} since ${utcTime(m.oldest)} (payments, refunds, chargebacks) failed, so automatic payouts wait. Most likely STRIPE_WEBHOOK_SECRET in Netlify is not the destination's own signing secret (an old or test one): correct it, rebuild main, then resend the failed ones within 15 days (Stripe → Workbench → Webhooks → the destination).`);
 // for the admin page (stripe-status): the hourly run's finding, first among the notes so it is never cut off (the page shows
 // 400 characters of each: the longest, 2,000 with the longest date, fits, and so do the ones for more than Cuvori reads and
 // for a list too long to read in time; checks of 7, 13 and 14 December 2026). The count is exact: it is given only when the
-// list was read to its end; a list that goes on beyond 2,000 notices or NOTICE_READ_MS is said as that, never as a count (it
+// list was read to its end, or said as "at least" when Stripe stopped answering part-way; a list that goes on beyond 2,000 notices or NOTICE_READ_MS is said as that, never as a count (it
 // said "or more" from 100 on, when only 100 could be read; check of update 75)
 export const noticesMissedNote = async () => { const m = await noticesMissedSeen().catch(() => null); return m ? [missedText(m)] : []; };
 
