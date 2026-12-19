@@ -37,6 +37,13 @@
 //    found. Break (the file cut at 100,000 characters): never found, so at today's prices the card fee above Stripe's fee
 //    never went back to the client (0 of 1.95 in the check of update 81), and under the new prices Cuvori's cost was never
 //    recorded
+// Q9 (noticesNotReceived) the first page of Stripe's list shows a chargeback's notice that never reached Cuvori and says
+//    there is more; the next page fails (Stripe's error 500, the connection cut half-way, a stall past the 8-second limit).
+//    The payouts on a date wait, and the admin page says "at least 1" and that Stripe stopped answering before the rest of
+//    its list was read (at most 400 characters); the next run that cannot ask Stripe keeps them waiting. With nothing missed
+//    on the pages read, the last run's finding stands (as when Stripe does not answer at all). Before update 84 the run set
+//    aside what the first page showed and, with nothing found before, the Order due was paid out (10000) in all three cases
+//    (the same in update 80's code for the error and the cut connection)
 // The other breaks no check noticed:
 // - change only words of an admin note: lines 512, 514, 693, 695, and A12 (the start time in the note of a list too long
 //   to read);
@@ -70,7 +77,7 @@ globalThis.fetch = async (url, init = {}) => {
   const s = String(url), u = new URL(s);
   if (NET.dbLimit && u.pathname.startsWith("/rest/v1/") && s.length > NET.dbLimit) { NET.refused++; return new Response("<html>520: Web server is returning an unknown error</html>", { status: 520, headers: { "content-type": "text/html" } }); }
   if (NET.account > 0 && u.hostname === "api.stripe.com" && u.pathname === "/v1/account") { NET.account--; return new Response("<html><body>Service temporarily unavailable</body></html>", { status: 200, headers: { "content-type": "text/html" } }); }
-  if (NET.events && u.hostname === "api.stripe.com" && u.pathname === "/v1/events" && NET.events.make) return NET.events.make(init);
+  if (NET.events && u.hostname === "api.stripe.com" && u.pathname === "/v1/events" && NET.events.make) return NET.events.make(init, u);
   if (NET.events && u.hostname === "api.stripe.com" && u.pathname === "/v1/events") return new Response(NET.events.body, { status: NET.events.status, headers: { "content-type": NET.events.type || "application/json" } });
   if (NET.payout && u.hostname === "api.stripe.com" && u.pathname === "/v1/transfers" && String(init.method || "GET") === "POST") {
     const how = NET.payout; NET.payout = null; NET.hit++;
@@ -268,6 +275,53 @@ await guard("Q8", async () => {
   const big = await feeFrom(ch => [HEAD, ...others(3000), `${ch.id},charge,1.50,0.20,eur`].join("\n") + "\n");
   vuln(big.fee !== 170 || big.size <= 100000,
     `Q8 Stripe's Fees report of ${big.size} characters (3,000 other rows), the payment's row last -> fee ${big.fee} (must: 170: the whole file read)`);
+});
+
+await guard("Q9", async () => {
+  const enc = new TextEncoder(), json = { "content-type": "application/json" };
+  const PART = /at least 1 since .*Stripe stopped answering before the rest of its list was read, so automatic payouts wait\./;
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const when = (secs) => { const d = new Date(secs * 1000); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC`; };
+  let page1 = [];
+  const firstPage = () => new Response(JSON.stringify({ object: "list", data: page1, has_more: true }), { status: 200, headers: json });
+  const fails = [["Stripe's error 500", () => new Response(JSON.stringify({ error: { type: "api_error", message: "An unknown error occurred" } }), { status: 500, headers: json })],
+    ["the connection cut half-way", () => new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode('{"object":"list","data":[')); c.error(new TypeError("terminated")); } }), { status: 200, headers: json })],
+    ["a stall past the 8-second limit", (init) => new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode('{"object":"list",')); if (init.signal) init.signal.addEventListener("abort", () => c.error(init.signal.reason)); } }), { status: 200, headers: json })]];
+  const setPage1 = (missedOne) => {
+    clearNotices();
+    page1 = Array.from({ length: 100 }, (_, i) => ({ id: "evt_1Dec18Q9p1x" + String(i).padStart(14, "0"), object: "event", type: i === 0 ? "charge.dispute.created" : "charge.refunded", created: now() - 3600 - i, pending_webhooks: 1 }));
+    page1.forEach((e, i) => { if (!(missedOne && i === 0)) arrived(e); });
+  };
+  const awake = setInterval(() => {}, 1000);                 // (a real connection keeps the process waiting; this one does not)
+  for (const [i, [what, fail]] of fails.entries()) {
+    setPage1(true); NET.events = { make: (init, u) => (u.searchParams.get("starting_after") ? fail(init) : firstPage()) };
+    const x = await dueOrder(); const j = await hourly(); NET.events = null; const note = (await adminNotes())[0] || "";
+    const since = `at least 1 since ${when(page1[0].created)} `;
+    vuln(!j.held || x.released_cents !== 0 || !PART.test(note) || !note.includes(since) || note.length > 400,
+      `Q9.${i + 1} the first page shows a chargeback's notice that never reached Cuvori, then ${what} on the next page -> held ${j.held ? "yes" : "no"}; the Order due ${x.status}, paid out ${x.released_cents}; the admin page's first note (${note.length} characters): ${JSON.stringify(note.slice(0, 100))} (must: held, nothing paid out, a note saying "${since.trim()}" (the missed notice's time) and that Stripe stopped answering, at most 400 characters)`);
+    if (i > 0) continue;
+    // the next run can't ask Stripe at all: what this one found holds the payouts still; then the list reads normally
+    NET.events = { make: () => fails[0][1]() };
+    const j2 = await hourly(); const note2 = (await adminNotes())[0] || "", paid2 = x.released_cents;
+    NET.events = { status: 200, body: JSON.stringify({ object: "list", data: [], has_more: false }) };
+    const j3 = await hourly(); NET.events = null; const notes3 = await adminNotes();
+    vuln(!j2.held || paid2 !== 0 || !PART.test(note2) || j3.held || x.released_cents !== 10000 || notes3.some(n => PART.test(n)),
+      `Q9.4 after that, a run that can't ask Stripe -> held ${j2.held ? "yes" : "no"}, paid out ${paid2}, the note: ${JSON.stringify(note2.slice(0, 60))}; then a run whose list reads normally, nothing missing -> held ${j3.held ? "yes" : "no"}, paid out ${x.released_cents}, the note still there: ${notes3.some(n => PART.test(n))} (must: held with the same note, then 10000 paid out and the note gone)`);
+  }
+  // nothing missed on the first page, the next one fails: Stripe not answering, the last run's finding (none) stands
+  setPage1(false); NET.events = { make: (init, u) => (u.searchParams.get("starting_after") ? fails[0][1]() : firstPage()) };
+  const y = await dueOrder(); const jy = await hourly(); NET.events = null;
+  // and when the last run had found notices missing, they still count
+  setPage1(false); DB.money_keys.push({ scope: "hourly:notices_missed", key: JSON.stringify({ count: 2, oldest: now() - 7200 }), created_at: new Date().toISOString() });
+  NET.events = { make: (init, u) => (u.searchParams.get("starting_after") ? fails[0][1]() : firstPage()) };
+  const z = await dueOrder(); const jz = await hourly(); NET.events = null; const kept = DB.money_keys.find(k => k.scope === "hourly:notices_missed");
+  vuln(jy.held || y.released_cents !== 10000 || !jz.held || z.released_cents !== 0 || !kept || !/"count":2/.test(kept.key),
+    `Q9.5 the first page shows nothing missed, then Stripe's error 500 on the next page -> nothing found before: held ${jy.held ? "yes" : "no"}, the Order due paid out ${y.released_cents}; the last run had found 2 missing: held ${jz.held ? "yes" : "no"}, paid out ${z.released_cents}, its finding kept: ${kept ? kept.key : "none"} (must: the last run's finding stands: 10000 paid out the first time; held, nothing paid out and the finding kept the second)`);
+  clearInterval(awake);
+  // the longest such note: 1,999 notices, the longest date
+  const longest = lib.missedText({ count: 1999, oldest: Date.UTC(2026, 8, 30, 23, 59) / 1000, part: true });
+  vuln(longest.length > 400 || !/at least 1999 since 30 September 2026, 23:59 UTC/.test(longest),
+    `Q9.6 the longest note of a list Stripe stopped answering part-way (1,999 notices, 30 September 2026, 23:59 UTC) -> ${longest.length} characters: ${JSON.stringify(longest.slice(0, 70))} (must: at most 400, the count and time in it)`);
 });
 
 console.log(out.join("\n"));
