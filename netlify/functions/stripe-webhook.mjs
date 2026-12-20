@@ -4,7 +4,8 @@
 //   (refund.updated, refund.failed on newer API versions). Connect endpoint
 //   (separate secret): account.updated.
 import { verifyWebhook, db, json, bad, stripe, isAcct, WEBHOOK_SECRET, applyPaidSession, contractByPi, onDisputeCreated, onDisputeClosed, lockOrder, acctCols, accountReady, CONNECT_WEBHOOK_SECRET, isPlan2, mirrorOutsideRefundV2, recordFailedRefund, mirrorOutsideRefund, noticeArrived } from "../lib/cuvori.mjs";
-// the events Cuvori acts on (the first six from Cuvori's own Stripe account, account.updated from the freelancers' accounts)
+// the events Cuvori acts on (nine from Cuvori's own Stripe account: every one but account.updated, which comes from the
+// freelancers' accounts)
 // (a refund that fails at Stripe after it was recorded: "charge.refund.updated" on the API version Cuvori uses, and the newer
 // "refund.updated" / "refund.failed")
 const HANDLED = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "charge.refunded", "charge.dispute.created", "charge.dispute.funds_withdrawn", "charge.dispute.closed", "account.updated",
@@ -48,10 +49,6 @@ export default async (req) => {
     console.error("webhook event Cuvori cannot read", event.id, event.type, thin ? "(a Thin event: the Stripe event destination must send Snapshot events)" : "(no object inside it: Snapshot events carry it)");
     return bad("Cuvori reads Snapshot events only, and this event does not carry the object it is about. Set the Stripe event destination's payload style to Snapshot.", 400);
   }
-  // A notice about Cuvori's own account is written down when it arrives, before anything is done with it, so the hourly run
-  // tells a notice that never reached Cuvori from one only another destination did not get (noticeArrived; check of 6
-  // December 2026: with a wrong signing secret every notice was refused, and payouts on a date went on)
-  if (!fromConnect && OWN_EVENTS.includes(event.type)) await noticeArrived(event);
 
   try {
     const o = event.data && event.data.object || {};
@@ -90,5 +87,12 @@ export default async (req) => {
     console.error("webhook handler", event.id, e && e.stack || e);
     return bad("Handler error", 500);                                       // Stripe retries
   }
+  // A notice about Cuvori's own account is written down once it has been handled, just before it is answered "received", so
+  // the hourly run tells a notice that never reached Cuvori, or reached it but could not be handled, from one only another
+  // destination did not get (noticeArrived; check of 6 December 2026: with a wrong signing secret every notice was refused,
+  // and payouts on a date went on). Every other answer (an error, "still being recorded": 500) leaves it unwritten, and Stripe
+  // sends it again (check of 20 December 2026: it was written down before it was handled, so a chargeback's notice whose
+  // handling failed, the database not answering, counted as arrived, and the hourly run paid the Order out on its date)
+  if (!fromConnect && OWN_EVENTS.includes(event.type)) await noticeArrived(event);
   return json(200, { received: true });
 };
