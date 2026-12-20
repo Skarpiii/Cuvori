@@ -433,7 +433,8 @@ export const segregationOn = () => env("STRIPE_FUNDS_SEGREGATION").toLowerCase()
 // does not mention its payment page (Checkout) or a change of the PaymentIntent before it is charged, so a test payment in
 // the sandbox decides which of the two Stripe takes (SETUP.md Part 22; guide read 18 December 2026).
 export const fsWhere = () => (env("STRIPE_FS_WHERE").toLowerCase() === "capture" ? "capture" : "checkout");
-// Stripe holds apart only payments by Visa, Mastercard, American Express and Discover cards. The page blocks the one card
+// Stripe holds apart only payments by Visa, Mastercard, American Express and Discover cards (and Swish, which Cuvori does
+// not offer; guide read 20 December 2026). The page blocks the one card
 // network Stripe lets it block that has others (Discover Global Network: Diners, JCB, UnionPay, Elo — and Discover with
 // them); a payment that is still not held apart (another network) is recorded as it is and paid out the old way.
 export const FS_BLOCKED = ["discover_global_network"];
@@ -476,8 +477,9 @@ const stripeCode = (e) => (e && e.stripe && (e.stripe.code || e.stripe.decline_c
 // Stripe's two answers about a key itself rather than about the request:
 // - "another request with this key is still running": a 409. Stripe's docs give it its own code, idempotency_key_in_use,
 //   and don't say which type comes with it (the type idempotency_error is the other answer, below). Stripe's own library
-//   sends every 409 again with the same key, and Stripe's docs say to wait and retry with that key: a new key could start
-//   a second payout or refund. So every 409, or that code, counts: the key is kept and the same request asks again later.
+//   sends a 409 again with the same key (unless Stripe's answer says Stripe-Should-Retry: false; stripe-node 22.1.1, read
+//   20 December 2026), and Stripe's docs say to wait and retry with that key: a new key could start a second payout or
+//   refund. So every 409, or that code, counts: the key is kept and the same request asks again later.
 // - "this key was used for a different request": the type idempotency_error, a 400.
 export const idemBusy = (e) => !!(e && e.stripe && (e.status === 409 || e.stripe.code === "idempotency_key_in_use"));
 export const idemMismatch = (e) => !!(e && e.stripe && e.stripe.type === "idempotency_error" && e.status === 400);
@@ -619,9 +621,9 @@ export function verifyWebhook(rawBody, sigHeader, secret = WEBHOOK_SECRET, toler
 // one after the destination was made again. Every notice is then refused (its signature does not fit) and nothing said so:
 // a chargeback, or a refund made in the Stripe dashboard, never reached its Order, and the hourly run paid the Order out on
 // its date (WEBHOOK_SECRET_OK holds that back only for a secret that can't be one). Each notice about Cuvori's own account
-// is written down when it arrives (noticeArrived, kept 16 days), and the hourly run asks Stripe which of its events did not
-// get through (noticesNotReceived): while some never reached Cuvori, nothing is paid out on a date, and the admin page says
-// so (noticesMissedNote). The kinds looked for are the nine Cuvori's destination is set up to receive (SETUP.md, Part 5,
+// is written down once Cuvori has handled it (noticeArrived, kept 16 days), and the hourly run asks Stripe which of its
+// events did not get through (noticesNotReceived): while some never reached Cuvori, or reached it but could not be handled,
+// nothing is paid out on a date, and the admin page says so (noticesMissedNote). The kinds looked for are the nine Cuvori's destination is set up to receive (SETUP.md, Part 5,
 // step 4). A refund that fails at Stripe afterwards comes as charge.refund.updated, refund.updated and refund.failed: Stripe's
 // refunds guide marks the first "Deprecated" ("Listen to refund.updated for updates on all refunds instead") and names
 // refund.failed for a refund that fails, and before API version 2024-10-28.acacia it sent the other two only for refunds
@@ -629,15 +631,20 @@ export function verifyWebhook(rawBody, sigHeader, secret = WEBHOOK_SECRET, toler
 // 17 December 2026: only charge.refund.updated was, so with Stripe no longer sending it a failed refund would never have
 // reached its Order).
 export const NOTICE_KINDS = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "charge.refunded", "charge.dispute.created", "charge.dispute.funds_withdrawn", "charge.dispute.closed", "charge.refund.updated", "refund.updated", "refund.failed"];
-// how far back a notice that never arrived counts: as long as Stripe lets you resend it (15 days; it lists a failed one for 30)
+// how far back a notice that never arrived counts: as long as the Stripe Dashboard lets you resend it (15 days; Stripe's
+// command line can for 30, and its list of events keeps a failed one for 30; webhooks guide read 20 December 2026)
 const NOTICE_DAYS = 15, NOTICE_KEEP_MS = (NOTICE_DAYS + 1) * 86400e3;
 // Stripe lists 100 events at a time: up to 20 lists are read a run (2,000 notices), and no list is asked for once 4 seconds
 // have gone (check of 14 December 2026: with another destination failing many notices that did reach Cuvori, 20 slow lists
 // took most of the hourly run's 30 seconds, and the payouts due went out late or not at all, with nothing on the admin page)
 const NOTICE_PAGES = 20, NOTICE_READ_MS = 4000;
 const NOTICE_SCOPE = "notice-", MISSED_SCOPE = "hourly:notices_missed";
-// A notice signed with Cuvori's secret about Cuvori's own account, written down before anything is done with it. Never fails
-// the notice: one not written down is looked at only if Stripe also says it was not delivered.
+// A notice signed with Cuvori's secret about Cuvori's own account, written down once it has been handled and is answered
+// "received" (stripe-webhook): one whose handling failed (answered 500: Stripe sends it again, for up to 3 days in live
+// mode) counts as not received until a delivery of it is handled (check of 20 December 2026: it was written down before it
+// was handled, so a chargeback's notice whose handling failed, the database not answering, counted as arrived, and the
+// hourly run paid the Order out on its date with the chargeback under way). Never fails the notice: one not written down is
+// looked at only if Stripe also says it was not delivered.
 export const noticeArrived = (event) => (event && isStripeId(event.id)
   ? db.insert("money_keys", { scope: NOTICE_SCOPE + event.id, key: String(event.type || "").slice(0, 100) }).then(() => {}, () => {}) : Promise.resolve());
 // Stripe's events of those kinds from the last 15 days (as long as Stripe lets you resend one: an Order is paid out on its date
@@ -645,8 +652,8 @@ export const noticeArrived = (event) => (event && isStripeId(event.id)
 // were looked at, and 3 days after a chargeback whose notice never arrived, with no notice since, the hold and the admin
 // page's note were gone and the Order was paid out on its date) and older than 20 minutes
 // (one on its way is not missing) that it lists as not delivered to every destination (delivery_success=false: "still
-// pending or have failed all delivery attempts"), and that never arrived: the notices Cuvori missed. One that arrived and that
-// another destination did not get changes nothing. The list is read 100 at a time, up to NOTICE_PAGES lists and for at most
+// pending or have failed all delivery attempts"), and that Cuvori never handled: the notices Cuvori missed. One that Cuvori
+// handled and that another destination did not get changes nothing. The list is read 100 at a time, up to NOTICE_PAGES lists and for at most
 // NOTICE_READ_MS (check of 13 December 2026: only the first 100 were read, and when another destination failed every notice,
 // a chargeback's notice Cuvori never got, behind 100 that it did get, was not seen and the Order was paid out on its date).
 // { count, oldest } (oldest: Stripe's time of the oldest, in seconds); when the list goes on beyond NOTICE_PAGES lists,
@@ -654,7 +661,8 @@ export const noticeArrived = (event) => (event && isStripeId(event.id)
 // slow: true: the payouts on a date wait then too, and the admin page says why. A success (2xx) whose data is not a list, or
 // whose whole answer is not a JSON object (null, a list, a web page, nothing), is an answer Cuvori cannot read: the same with
 // odd: true (checks of 18 December 2026: the first was read as "nothing missed", the second as Stripe not answering, and with
-// nothing found before the Order due was paid out on its date). Stripe or the database not answering (no answer, an error
+// nothing found before the Order due was paid out on its date), and so is a list that says there is more but whose last
+// entry can't be followed (an empty page, an id that is not an event's; check of 20 December 2026: said as "more than 2000"). Stripe or the database not answering (no answer, an error
 // status, or an answer that breaks off or stalls while it is being read) is thrown, and the hourly run goes by what the
 // last run found; but when Stripe stops answering after the first page, and the pages read show notices that never reached
 // Cuvori: { count (at least), oldest, part: true }, and the payouts on a date wait (check of 18 December 2026: what the first
@@ -676,7 +684,8 @@ export async function noticesNotReceived(at = Date.now()) {
     evs.push(...data);
     more = !!(list && list.has_more === true);
     const last = data[data.length - 1];
-    if (!more || !last || !isStripeId(last.id)) break;            // (a list that says there is more but can't be followed: more)
+    if (!more) break;
+    if (!last || !isStripeId(last.id)) { odd = true; break; }      // a list that says there is more but can't be followed: can't be read
     after = last.id;
   }
   const own = evs.filter(e => e && isStripeId(e.id) && NOTICE_KINDS.includes(e.type) && !e.account);
@@ -719,12 +728,13 @@ export const missedText = (m) => (m.more && m.odd
   : m.more && m.slow
   ? `Stripe's list of Cuvori's notices (payments, refunds, chargebacks) not delivered everywhere since ${utcTime(m.oldest)} is too long to read in the hourly run's ${NOTICE_READ_MS / 1000} seconds, so automatic payouts wait. Most likely another destination keeps failing (an old one): switch it off in Stripe → Workbench → Webhooks. If it is Cuvori's own, correct STRIPE_WEBHOOK_SECRET in Netlify and rebuild main.`
   : m.part && !m.more
-  ? `Stripe's notices are not reaching Cuvori: at least ${m.count} since ${utcTime(m.oldest)} (payments, refunds, chargebacks) failed, and Stripe stopped answering before the rest of its list was read, so automatic payouts wait. Most likely STRIPE_WEBHOOK_SECRET in Netlify is not the destination's own signing secret: correct it, rebuild main, then resend the failed ones within 15 days.`
+  ? `Stripe's notices are not reaching Cuvori: at least ${m.count} since ${utcTime(m.oldest)} failed, and Stripe stopped answering before the rest of its list was read, so automatic payouts wait. Most likely STRIPE_WEBHOOK_SECRET in Netlify is not the destination's signing secret: correct it, rebuild main, resend the failed ones within 15 days; if it is right, see the Netlify log (webhook handler).`
   : m.more
   ? `Stripe lists more than ${NOTICE_PAGES * 100} of Cuvori's notices (payments, refunds, chargebacks) since ${utcTime(m.oldest)} as not delivered everywhere: too many for Cuvori to check, so automatic payouts wait. Most likely another destination keeps failing (an old one): switch it off in Stripe → Workbench → Webhooks. If it is Cuvori's own, correct STRIPE_WEBHOOK_SECRET in Netlify and rebuild main.`
-  : `Stripe's notices are not reaching Cuvori: ${m.count} since ${utcTime(m.oldest)} (payments, refunds, chargebacks) failed, so automatic payouts wait. Most likely STRIPE_WEBHOOK_SECRET in Netlify is not the destination's own signing secret (an old or test one): correct it, rebuild main, then resend the failed ones within 15 days (Stripe → Workbench → Webhooks → the destination).`);
+  : `Stripe's notices are not reaching Cuvori: ${m.count} since ${utcTime(m.oldest)} (payments, refunds, chargebacks) failed, so automatic payouts wait. Most likely STRIPE_WEBHOOK_SECRET in Netlify is not the destination's own signing secret: correct it, rebuild main, then resend the failed ones within 15 days (Stripe → Workbench → Webhooks). If it is right, see the Netlify log (webhook handler).`);
 // for the admin page (stripe-status): the hourly run's finding, first among the notes so it is never cut off (the page shows
-// 400 characters of each: the longest, 2,000 with the longest date, fits, and so do the ones for more than Cuvori reads and
+// 400 characters of each: the longest, 2,000 with the longest date, fits, and so does its mention of the Netlify log's
+// "webhook handler" lines for notices that reached Cuvori but could not be handled (check of 20 December 2026), and so do the ones for more than Cuvori reads and
 // for a list too long to read in time; checks of 7, 13 and 14 December 2026). The count is exact: it is given only when the
 // list was read to its end, or said as "at least" when Stripe stopped answering part-way; a list that goes on beyond 2,000 notices or NOTICE_READ_MS is said as that, never as a count (it
 // said "or more" from 100 on, when only 100 could be read; check of update 75)
