@@ -85,6 +85,13 @@ export default async (req) => {
     }
   } catch (e) {
     console.error("webhook handler", event.id, e && e.stack || e);
+    // A payment Cuvori has to send back whose refund could not be made now (Stripe's fee not known yet, Stripe refusing or
+    // not answering) is on the hourly run's list (refundOrphan marks it lateReminded): the hourly run makes the refund, so
+    // its notice counts as received and holds no Order's payouts on a date; it is still answered 500, and Stripe sends it
+    // again (check of 20 December 2026, second round: it held every automatic payout until Stripe's next delivery after the
+    // refund, and for up to 15 days once Stripe had stopped sending it). Only a payment's own notice: a chargeback's that
+    // fails is never counted as received.
+    if (!fromConnect && (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") && e && e.lateReminded === true) await noticeArrived(event);
     return bad("Handler error", 500);                                       // Stripe retries
   }
   // A notice about Cuvori's own account is written down once it has been handled, just before it is answered "received", so
