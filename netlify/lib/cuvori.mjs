@@ -647,6 +647,8 @@ const NOTICE_SCOPE = "notice-", MISSED_SCOPE = "hourly:notices_missed";
 // looked at only if Stripe also says it was not delivered.
 export const noticeArrived = (event) => (event && isStripeId(event.id)
   ? db.insert("money_keys", { scope: NOTICE_SCOPE + event.id, key: String(event.type || "").slice(0, 100) }).then(() => {}, () => {}) : Promise.resolve());
+// (one exception: a payment Cuvori has to send back whose refund is on the hourly run's list counts as received although it
+// is answered 500: refundOrphan, lateReminded; check of 20 December 2026, second round)
 // Stripe's events of those kinds from the last 15 days (as long as Stripe lets you resend one: an Order is paid out on its date
 // 14 days after it is handed in; check of 7 December 2026: only the last 3 days, as long as Stripe keeps trying in live mode,
 // were looked at, and 3 days after a chargeback whose notice never arrived, with no notice since, the hold and the admin
@@ -3696,7 +3698,8 @@ async function releaseMilestoneLocked(c0, m, actor, ev) {
 // now: the error makes Stripe send the payment again later. The Order's history says what happened, once.
 // When the refund does not go through (Stripe refuses it, its fee is not known yet, Stripe does not answer), the Order's
 // note says so ("Needs a hand") and the hourly run tries again (retryLateRefunds) until the money is back on the card —
-// Stripe itself stops sending the payment again after about 3 days. Once it is back, the note goes.
+// Stripe itself stops sending the payment again after about 3 days. Once it is back, the note goes. While the refund is on
+// the hourly run's list, the payment's notice counts as received (lateReminded, stripe-webhook).
 // The tries have an end. While the client's chargeback on the payment is open, Cuvori waits for the bank (Stripe refuses a
 // refund then); when the bank gives the money back to the client, only what it did not give back (and was not refunded
 // already) goes to the card, and the note says so. When Stripe allows no refund on the payment any more, the note says what
@@ -3714,7 +3717,13 @@ async function refundOrphan(s, why) {
   if (isPi(s.payment_intent)) await db.insert("money_keys", { scope: LATE_SEEN + s.payment_intent, key: String(why).slice(0, 200) }).catch(() => {});
   try { out = await refundOrphanNow(s, why); }
   catch (e) {
-    await lateRefundDue(s, why, e).catch(x => console.error("late payment not noted", s && s.payment_intent, x && x.message));
+    // Once the refund is on the hourly run's list (retryLateRefunds), the payment is in hand: the error still makes Stripe
+    // send it again, but the webhook counts its notice as received (lateReminded), so it does not hold every Order's payouts
+    // on a date (check of 20 December 2026, second round: it did, until Stripe's next delivery after the refund, and for up
+    // to 15 days once Stripe had stopped sending it). A list that could not be written leaves it unmarked: nothing else
+    // takes care of the payment then, and the payouts on a date wait.
+    const listed = await lateRefundDue(s, why, e).then(() => true, x => { console.error("late payment not noted", s && s.payment_intent, x && x.message); return false; });
+    if (listed && e && typeof e === "object") { try { e.lateReminded = true; } catch {} }
     throw e;
   }
   const quiet = (p) => p.catch(x => console.error("late payment note not saved", s && s.payment_intent, x && x.message));
