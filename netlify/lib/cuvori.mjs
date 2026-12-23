@@ -2497,6 +2497,11 @@ export async function releaseToEditor(c, editorCents, milestoneId = null, purpos
       return prior.id;
     }
   }
+  // A new payout is made only once Stripe was asked about the Order's own payments (askedFirst, by the step that pays: a payout
+  // Stripe made already is counted above whatever the question got). Not answered: this step stops like one Stripe did not
+  // answer, what the person decided stays recorded, and the next try asks again. The re-payment after a won chargeback
+  // never says so: it is paid in any case, from Cuvori's own money if need be (the owner's decision of 12 November)
+  if (opts.unasked) throw fail(PROVIDER_DOWN, 503, "provider_down");
   // Existing transfers above still need reconciliation; a ban blocks new transfers.
   if (await isBanned(c.editor)) throw fail(BANNED, 409, "under_review");
   const acct = await payoutAccount(c.editor);
@@ -2965,9 +2970,13 @@ export async function decisionRecorded(c) {
 
 // Finish an Order that is in 'releasing' / 'resolving' using the amounts recorded when it was claimed.
 // Whatever was already released for milestones stays where it is; this settles the remainder.
-export async function settle(c0, actor, ev) {
+// Every try asks Stripe about the Order's own payments first (askedFirst); `asked`: the hourly run just did, for a payout on
+// a date. Not answered: nothing new is paid to the freelancer; a cancellation or a "money back" decision never waits for
+// it (Stripe itself never gives back more than a payment brought in); the two halves of a split wait together.
+export async function settle(c0, actor, ev, asked = false) {
+  const unasked = asked ? null : await askedFirst(c0);
   const unlock = await lockOrder(c0.id);
-  try { return await settleLocked(c0, actor, ev); }
+  try { return await settleLocked(c0, actor, ev, unasked); }
   catch (e) { if (refusedForGood(e)) await refusedAtSettlement(c0, e).catch(x => console.error("note of a refused settlement", c0.id, x && x.message)); throw e; }
   finally { await unlock(); }
 }
@@ -3305,22 +3314,25 @@ async function outsideRefundsFirst(c) {
 // switched on and has that kind ticked, does not send it later once the destination is on again, and calls "not delivered"
 // only what it tried to deliver: with Cuvori's destination switched off, deleted or a kind not ticked, nothing is missing from
 // Stripe's list of notices not delivered, and an Order with a chargeback, or whose money had gone back from the Stripe dashboard,
-// was paid out without a word (check of 22-23 December 2026). So right before an automatic payout, the client's approval or
-// Cuvori's decision pays out, Stripe is asked about each of the Order's payments (the first and the price increases): a
+// was paid out without a word (check of 22-23 December 2026). So right before every payout to the freelancer, and before an Order is
+// given back, also when a step that stopped is tried again, Stripe is asked about each of the Order's payments (the first and the price increases): a
 // chargeback or an inquiry Cuvori does not know, and a refund beyond the card-fee surplus it gave back itself, are handled as
 // if their notice had come, and the Order's note says so. Handling them is what the notices do, so one that comes later, or
 // one known already, changes nothing twice. The Order as it is then; Stripe or the database not answering, or answering with
-// a payment that can't be read, is thrown: the hourly run leaves the payout for the next hour, and a person's own step goes on
-// as before (their approval is never lost to one unanswered question).
+// a payment that can't be read, is thrown: the hourly run leaves the payout for the next hour, and a person's approval or
+// decision stays recorded while its payout waits (askedFirst). The payment's chargebacks are always asked for: Stripe's docs do
+// not say whether the bank's inquiry marks the payment as "disputed". (Second check of 23 December 2026: only the first try
+// asked, and a person's step went on when Stripe did not answer, so an approval whose payout Stripe had refused was paid by
+// the next try with a chargeback Cuvori had not heard of, and one unanswered question was enough to pay at once.)
 // Never called while the Order's lock is held: what it calls takes it.
 export async function unheardCounted(c0) {
   if (c0.paid_mode && STRIPE_MODE && c0.paid_mode !== STRIPE_MODE) return c0;          // paid in the other mode: these keys can't see it
   const funds = await savedFundRows(c0), found = [];
   for (const pi of [...new Set([c0.stripe_payment_intent, ...funds.map(f => f.provider_ref)].filter(isPi))]) {
-    const p = await stripe("GET", `/payment_intents/${pi}`, { "expand[]": "latest_charge" });
+    const [p, ds] = await Promise.all([stripe("GET", `/payment_intents/${pi}`, { "expand[]": "latest_charge" }), stripe("GET", "/disputes", { payment_intent: pi, limit: 10 })]);
     const ch = p && p.latest_charge && typeof p.latest_charge === "object" ? p.latest_charge : null;
     if (!ch || !isStripeId(ch.id) || ch.payment_intent !== pi || !Number.isSafeInteger(ch.amount_refunded)) throw unheardUnread(pi, "its charge");
-    if (ch.disputed !== false) found.push(...await unheardDisputes(c0.id, pi));
+    found.push(...await unheardDisputes(c0.id, pi, (ds || {}).data));
     const line = funds.find(f => f.provider_ref === pi);
     if (ch.amount_refunded > nz(line && line.fee_refund_cents) && await unheardRefund(c0.id, ch)) found.push(`a refund on payment ${pi}`);
   }
@@ -3330,10 +3342,13 @@ export async function unheardCounted(c0) {
   }
   return (await db.contract(c0.id)) || c0;
 }
+// Asked by a step that moves the Order's money, before it takes the Order's lock: null when Stripe answered (what was found is on
+// the Order now, and the step reads it under the lock), otherwise why not: the step then makes no new payout (releaseToEditor)
+const askedFirst = (c) => unheardCounted(c).then(() => null, (e) => { console.error("Stripe did not answer about the Order's payments: its payout waits", c.id, e && e.message); return e || new Error("not asked"); });
 const unheardUnread = (pi, what) => { const e = new Error(`payment ${pi}: ${what} could not be read at Stripe before a payout`); e.outcomeUnknown = true; return e; };
 // a payment's chargebacks and inquiries Cuvori does not know yet, each handled as its notice would be; what was found, in words
-async function unheardDisputes(id, pi) {
-  const ds = ((await stripe("GET", "/disputes", { payment_intent: pi, limit: 10 })) || {}).data, found = [];
+async function unheardDisputes(id, pi, ds) {
+  const found = [];
   if (!Array.isArray(ds) || ds.some(d => !d || !isStripeId(d.id) || typeof d.status !== "string")) throw unheardUnread(pi, "its chargebacks");
   for (const d of ds) {
     if (decidedOrEnded(d) && d.status !== "lost") continue;                             // decided for Cuvori, or ended: nothing was taken
@@ -3342,7 +3357,7 @@ async function unheardDisputes(id, pi) {
     else if (d.status === "lost") {
       if ((c && c.chargeback_id === d.id && c.chargeback_status === "lost") || await db.one("money_keys", `scope=eq.${q(`chargeback_result:${id}:${d.id}`)}&select=scope`)) continue;
       await onDisputeClosed(o); found.push(`chargeback ${d.id} on payment ${pi}, decided for the client`);
-    } else { if (c && (c.chargeback_id === d.id || hasNote(c.money_error, otherCbNote(d.id)))) continue; await onDisputeCreated(o); found.push(`chargeback ${d.id} on payment ${pi}`); }
+    } else { if (c && (c.chargeback_id === d.id || hasNote(c.money_error, otherCbNote(d.id)))) continue; if ((await onDisputeCreated(o)) !== "already") found.push(`chargeback ${d.id} on payment ${pi}`); }   // ("already": counted before, now appealed)
   }
   return found;
 }
@@ -3384,7 +3399,7 @@ export const twiceRefundedNote = (pi, cents, all = cents) => `refund made outsid
 // and, for a later refund, the total (an earlier refund's note, without it, is never taken for a later one's)
 export const twiceOnNote = (note, pi, cents, all = cents) => hasNote(note, n => n.includes(pi)
   && (n.includes(twiceText(cents, all)) || n.includes(`on payment ${pi}: ${(cents / 100).toFixed(2)} had already been paid to the freelancer${twiceInAll(cents, all)} — `)));
-async function settleLocked(c0, actor, ev) {
+async function settleLocked(c0, actor, ev, unasked = null) {
   // fresh row: the amounts were decided when the Order was claimed, and a milestone release that was already
   // running at that moment may have moved money since. Whatever is settled here never exceeds what is held now.
   let c = (await db.contract(c0.id)) || c0;
@@ -3393,7 +3408,7 @@ async function settleLocked(c0, actor, ev) {
   if (!chargebackOpen(c)) c = await outsideRefundsFirst(c);
   if (chargebackOpen(c)) throw fail(CHARGEBACK, 409, "chargeback_open");
   if (c.status !== c0.status) throw fail("The order changed a moment ago — reload the page.", 409, "order_changed");
-  if (isPlan2(c)) return settleLockedV2(c, actor, ev);
+  if (isPlan2(c)) return settleLockedV2(c, actor, ev, unasked);
   const editorCents = nz(c.split_editor_cents), refundCents = nz(c.refund_cents);
   const now = new Date().toISOString();
   // Each money move is written into the counters and the ledger the moment it succeeds, so an interrupted
@@ -3451,7 +3466,7 @@ async function settleLocked(c0, actor, ev) {
     await db.insert("order_payments", { order_id: c.id, provider: "stripe", status: "succeeded", kind, amount_cents: cents, provider_ref: String(ref).slice(0, 200), note: ev });
   };
   try {
-    if (pendE > 0) { if (!transferId) transferId = await releaseToEditor(c, pendE); await count("release", pendE, transferId); }
+    if (pendE > 0) { if (!transferId) transferId = await releaseToEditor(c, pendE, null, "release", { unasked }); await count("release", pendE, transferId); }
     if (pendR > 0) { if (!refundId) refundId = await refundToClient(c, pendR); await count("refund", pendR, refundId, await failedBefore(c, refundId, pendR)); }
   } catch (e) {
     await stepStopped(c, "settlement", e);
@@ -3584,7 +3599,7 @@ async function bookUnbookedV2(c, ts, ev, own) {
   c = await paidOutFollowsStripe(c, ts, rows);
   return { c, rows };
 }
-async function settleLockedV2(c, actor, ev) {
+async function settleLockedV2(c, actor, ev, unasked = null) {
   const attempt = String(c.resolved_at || "");
   let editorCents = nz(c.split_editor_cents), refundCents = nz(c.refund_cents);
   const now = new Date().toISOString();
@@ -3634,7 +3649,7 @@ async function settleLockedV2(c, actor, ev) {
       }
       if (pendE > 0) {
         const out = {};
-        await releaseToEditor(c, pendE, null, "release", { out });
+        await releaseToEditor(c, pendE, null, "release", { out, unasked });
         rows = await linesOf(c);
         const made = out.transfers || [out.transfer];
         for (const t of made) { c = await bookTransfer(c, t, rows, { note: ev, setId: t === made[0] }); if (!ts.some(y => y.id === t.id)) ts.push(t); }
@@ -3671,13 +3686,16 @@ async function settleLockedV2(c, actor, ev) {
 
 // Release one milestone: transfer its amount, mark it released, add it to the Order's counters.
 // When it was the last one the Order is complete.
-export async function releaseMilestone(c0, m, actor, ev) {
+// (Stripe is asked about the Order's own payments by every try, as in settle; not answered: the part's approval is recorded,
+// its payout stops, and the hourly run tries again)
+export async function releaseMilestone(c0, m, actor, ev, asked = false) {
   if (!m || m.order_id !== c0.id) throw fail("Milestone does not belong to this order", 409, "milestone_changed");
   if (!["submitted", "approved"].includes(m.status)) throw fail("This milestone is not waiting for approval", 409, "milestone_changed");
+  const unasked = asked ? null : await askedFirst(c0);
   const unlock = await lockOrder(c0.id);
-  try { return await releaseMilestoneLocked(c0, m, actor, ev); } finally { await unlock(); }
+  try { return await releaseMilestoneLocked(c0, m, actor, ev, unasked); } finally { await unlock(); }
 }
-async function releaseMilestoneLocked(c0, m, actor, ev) {
+async function releaseMilestoneLocked(c0, m, actor, ev, unasked = null) {
   // fresh row under the lock: another milestone, a refund or a chargeback may have moved money since the caller looked
   let c = await db.contract(c0.id);
   if (!c) throw fail("Order not found", 404, "order_changed");
@@ -3724,7 +3742,7 @@ async function releaseMilestoneLocked(c0, m, actor, ev) {
     .catch(e => { if (/release_paused/.test(String(e && e.message))) throw fail("Nothing to release right now", 409, "nothing_to_release"); throw e; });
   if (!claimed) throw fail("This milestone was just changed, reload", 409, "milestone_changed");
   let transferId; const out = {};
-  try { transferId = await releaseToEditor(c, m.amount_cents, m.id, "release", { out }); }
+  try { transferId = await releaseToEditor(c, m.amount_cents, m.id, "release", { out, unasked }); }
   catch (e) { await stepStopped(c, `milestone ${m.id}`, e); throw e; }
   const now = new Date().toISOString();
   const marked = await db.claimMilestone(m.id, ["approved"], { status: "released", released_at: now, transfer_ref: transferId });
