@@ -1,5 +1,5 @@
 // POST { contract_id, milestone_id? } (client) — "Approve & release". Whole Order, or one milestone.
-import { escrowEnabled, db, userFromRequest, json, bad, refuse, settle, releaseMilestone, readJson, safe, isBanned, limitTries, heldCents, owedCents, closeCheckout, moneyUnchanged, MIN_TOPUP_CENTS, orderPayoutAccount, accountReady, chargebackOpen, outsideRefundsCounted } from "../lib/cuvori.mjs";
+import { escrowEnabled, db, userFromRequest, json, bad, refuse, settle, releaseMilestone, readJson, safe, isBanned, limitTries, heldCents, owedCents, closeCheckout, moneyUnchanged, MIN_TOPUP_CENTS, orderPayoutAccount, accountReady, chargebackOpen, outsideRefundsCounted, unheardCounted } from "../lib/cuvori.mjs";
 
 export default safe(async (req) => {
   if (req.method !== "POST") return bad("Method not allowed", 405);
@@ -14,6 +14,13 @@ export default safe(async (req) => {
   if (c.payment_mode !== "escrow") return refuse(409, "Nothing to release right now", "nothing_to_release");
   if (chargebackOpen(c)) return json(409, { error: "A card chargeback is open on this payment. Nothing can move until the bank decides.", code: "chargeback_open" });
   if (await isBanned(c.editor)) return refuse(409, "This order is under review by Cuvori", "under_review");
+  // A chargeback, or a refund made in the Stripe dashboard, that no notice told Cuvori (its destination at Stripe switched
+  // off) is handled first: the freelancer is never paid money the bank or the client already has (unheardCounted; check of
+  // 22-23 December 2026). Stripe not answering that question never stops the approval.
+  if (["funded", "delivered"].includes(c.status)) {
+    c = await unheardCounted(c).catch(e => { console.error("asking Stripe about the Order's payments before an approval failed", c.id, e && e.message); return c; });
+    if (chargebackOpen(c)) return json(409, { error: "A card chargeback is open on this payment. Nothing can move until the bank decides.", code: "chargeback_open" });
+  }
 
   if (milestone_id) {
     if (!["funded", "delivered"].includes(c.status)) return refuse(409, "Nothing to release right now", "nothing_to_release");
