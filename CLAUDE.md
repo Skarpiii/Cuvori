@@ -32,6 +32,7 @@ Do not casually redesign unrelated parts of the product. Do not rewrite simple C
 
 The owner reviews the code by pasting lines into the chat. This applies every time, to every line pasted, without being reminded:
 
+- **Only the pasted lines (Egidijus, 21 December 2026).** When he pastes lines, check those lines and report on them only. What they call and where they are used is followed to check those lines, never to report on other code. "Checked properly?" asks about the lines he pasted. `main` and `production` are left out: they are checked when a branch is merged.
 - **Check every line properly, and everything it touches:** the functions it calls, the database, the page, the tests and every other copy of the same rule. Never answer from an earlier check of the same lines, and never stop at the first thing found.
 - **Prove it where you can** with a test or a live check, and say plainly when something was only read, not tested. If an earlier answer turns out to be wrong, say so.
 - **"check it", or lines pasted with no words, means report only.** Change nothing. Only "fix it" changes code.
