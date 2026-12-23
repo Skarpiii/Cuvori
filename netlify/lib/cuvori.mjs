@@ -665,8 +665,8 @@ export const noticeArrived = (event) => (event && isStripeId(event.id)
 // odd: true (checks of 18 December 2026: the first was read as "nothing missed", the second as Stripe not answering, and with
 // nothing found before the Order due was paid out on its date), and so is a list that says there is more but whose last
 // entry can't be followed (an empty page, an id that is not an event's; check of 20 December 2026: said as "more than 2000"). Stripe or the database not answering (no answer, an error
-// status, or an answer that breaks off or stalls while it is being read) is thrown, and the hourly run goes by what the
-// last run found; but when Stripe stops answering after the first page, and the pages read show notices that never reached
+// status, or an answer that breaks off or stalls while it is being read) is thrown, and the payouts on a date wait: for what the
+// last run found, or, when it found nothing missing, because Cuvori can't be sure (noticesUnsure); but when Stripe stops answering after the first page, and the pages read show notices that never reached
 // Cuvori: { count (at least), oldest, part: true }, and the payouts on a date wait (check of 18 December 2026: what the first
 // page showed was set aside, and with nothing found before the Order due was paid out despite a missed chargeback).
 export async function noticesNotReceived(at = Date.now()) {
@@ -678,7 +678,7 @@ export async function noticesNotReceived(at = Date.now()) {
     try { list = await stripe("GET", "/events", { delivery_success: false, types: NOTICE_KINDS, created: { gte: s - NOTICE_DAYS * 86400, lte: s - 20 * 60 }, limit: 100, ...(after ? { starting_after: after } : {}) }); }
     catch (e) {
       if (e && e.unreadableAt === "/events") { odd = true; more = true; break; }   // a success that can't be read
-      if (page === 0) throw e;                                       // Stripe not answering: the last run's finding stands
+      if (page === 0) throw e;                                       // Stripe not answering: the hourly run can't be sure, and waits
       broke = e; break;                                              // a later page: what the pages read show still counts
     }
     if (!list || !Array.isArray(list.data)) { odd = true; more = true; break; }   // not a list: never "nothing missed"
@@ -705,18 +705,24 @@ export async function noticesNotReceived(at = Date.now()) {
 // What the hourly run last found, kept while notices are missing: a run that can't ask Stripe holds back the payouts on a date
 // still, and the admin page reads it (stripe-status, for an admin only). Stripe's ids are never in it: a count and a time
 // (and "more" when Stripe listed more than Cuvori reads, "slow" when it could not all be read in time, "odd" when its answer
-// could not be read, "part" when Stripe stopped answering part-way and the count is at least that).
-export const noticesHeld = (m) => !!m && (m.count > 0 || m.more === true);
+// could not be read, "part" when Stripe stopped answering part-way and the count is at least that, "unsure" when Cuvori could
+// not find out at all, and oldest is when that began).
+export const noticesHeld = (m) => !!m && (m.count > 0 || m.more === true || m.unsure === true);
+// Stripe or the database not answering which notices are missing, and nothing found before: Cuvori can't be sure, so the
+// payouts on a date wait until an hourly run can (check of 22-23 December 2026: they went out, so in the first hour after a
+// chargeback whose notice never arrived one unanswered question was enough to pay the Order out). Kept and said like the rest,
+// from the first such hour, so a question that is refused every hour (a restricted key without access to Events) is not silent.
+export const noticesUnsure = (at = Date.now()) => ({ count: 0, oldest: Math.floor(at / 1000), unsure: true });
 export async function noticesMissedSeen() {
   const r = await db.one("money_keys", `scope=eq.${q(MISSED_SCOPE)}&select=key`);
-  try { const m = r ? JSON.parse(r.key) : null; return m && Number.isSafeInteger(m.count) && m.count >= 0 && Number.isSafeInteger(m.oldest) && (m.more === undefined || m.more === true) && (m.slow === undefined || (m.slow === true && m.more === true)) && (m.odd === undefined || m.odd === true) && (m.part === undefined || (m.part === true && m.more === undefined)) && noticesHeld(m) ? m : null; } catch { return null; }
+  try { const m = r ? JSON.parse(r.key) : null; return m && Number.isSafeInteger(m.count) && m.count >= 0 && Number.isSafeInteger(m.oldest) && (m.more === undefined || m.more === true) && (m.slow === undefined || (m.slow === true && m.more === true)) && (m.odd === undefined || m.odd === true) && (m.part === undefined || (m.part === true && m.more === undefined)) && (m.unsure === undefined || (m.unsure === true && m.count === 0 && m.more === undefined && m.part === undefined)) && noticesHeld(m) ? m : null; } catch { return null; }
 }
 // Saved in one step: written over the last finding, never removed first (check of 13 December 2026: removed, then the write of
 // the new finding refused, the next run that could not ask Stripe found nothing held and paid out on a date); removed only
 // when nothing is missing.
 export async function noticesMissedSave(m) {
   if (!noticesHeld(m)) { await db.remove("money_keys", `scope=eq.${q(MISSED_SCOPE)}`); return; }
-  const key = JSON.stringify({ count: m.count, oldest: m.oldest, ...(m.more ? { more: true } : {}), ...(m.more && m.slow ? { slow: true } : {}), ...(m.more && m.odd ? { odd: true } : {}), ...(m.part && !m.more ? { part: true } : {}) });
+  const key = JSON.stringify({ count: m.count, oldest: m.oldest, ...(m.more ? { more: true } : {}), ...(m.more && m.slow ? { slow: true } : {}), ...(m.more && m.odd ? { odd: true } : {}), ...(m.part && !m.more ? { part: true } : {}), ...(m.unsure ? { unsure: true } : {}) });
   const rows = await db.update("money_keys", `scope=eq.${q(MISSED_SCOPE)}`, { key });
   if (rows && rows.length) return;
   await db.insert("money_keys", { scope: MISSED_SCOPE, key }).catch(async (e) => { if (!e || e.status !== 409) throw e; await db.update("money_keys", `scope=eq.${q(MISSED_SCOPE)}`, { key }); });
@@ -725,7 +731,9 @@ export async function noticesMissedSave(m) {
 export const noticesForget = () => db.remove("money_keys", `scope=like.${q(NOTICE_SCOPE)}*&created_at=lt.${q(new Date(Date.now() - NOTICE_KEEP_MS).toISOString())}`);
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const utcTime = (secs) => { const d = new Date(secs * 1000); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC`; };
-export const missedText = (m) => (m.more && m.odd
+export const missedText = (m) => (m.unsure
+  ? `Since ${utcTime(m.oldest)} Cuvori could not find out which of Stripe's notices (payments, refunds, chargebacks) did not reach it: Stripe or the database did not answer, so automatic payouts wait. The hourly run asks again and pays out once it knows. Still here tomorrow? If STRIPE_SECRET_KEY is a restricted key (rk_), give it read access to Events; if not, see the Netlify log.`
+  : m.more && m.odd
   ? `Stripe's list of Cuvori's notices (payments, refunds, chargebacks) not delivered everywhere came back in a form Cuvori cannot read, so automatic payouts wait. The hourly run asks again every hour and pays out once the list reads normally; if this note is still here tomorrow, ask for help.`
   : m.more && m.slow
   ? `Stripe's list of Cuvori's notices (payments, refunds, chargebacks) not delivered everywhere since ${utcTime(m.oldest)} is too long to read in the hourly run's ${NOTICE_READ_MS / 1000} seconds, so automatic payouts wait. Most likely another destination keeps failing (an old one): switch it off in Stripe → Workbench → Webhooks. If it is Cuvori's own, correct STRIPE_WEBHOOK_SECRET in Netlify and rebuild main.`
@@ -787,7 +795,7 @@ async function sbFetch(path, init = {}) {
   } catch (e) { try { e.db = true; } catch {} throw e; }       // marked as the database's, so a note can say so (checkNote)
   let data = null, unreadable = false; try { data = text ? JSON.parse(text) : null; } catch { data = text; unreadable = true; }
   if (!r.ok) { const e = new Error((!unreadable && data && data.message) || `Supabase ${r.status}`); e.status = r.status; e.db = true; if (!unreadable && data && typeof data.code === "string") e.pgCode = data.code; throw e; }
-  // The database always answers in JSON (or with nothing). A "success" that cannot be read is a broken answer — something
+  // The database always answers in JSON (or with nothing: rowsOf decides what that means). A "success" that cannot be read is a broken answer — something
   // in between replaced it, or it was cut off — and it must never pass for a real one: a check could take it for "no, not banned".
   if (unreadable) throw dbError("Unreadable database response", r.status);
   return data;
@@ -815,8 +823,11 @@ export async function newPricesInDb() {
   try { await db.select("contracts", "select=pricing_version&limit=1"); return true; }
   catch (e) { if (e && e.status === 400 && e.pgCode === "42703") return false; throw e; }
 }
-// a table answer is a list of rows (or nothing, with return=minimal): anything else is a broken answer, never a row
-const rowsOf = async (p) => { const d = await p; if (d != null && !Array.isArray(d)) throw dbError("Unexpected database response"); return d; };
+// A table answer is a list of rows, also when there are none ([]) and also for a write: Cuvori asks for the rows it wrote
+// (return=representation). Anything else is a broken answer, never a row, and so is a success with nothing in it: it was
+// read as "there is no such row", and an Order in two parts closed with a part unpaid, a price increase was sent back to the
+// client but still counted, and a chargeback's notice was answered "received" with nothing recorded (check of 22-23 December 2026)
+const rowsOf = async (p) => { const d = await p; if (!Array.isArray(d)) throw dbError(d == null ? "Empty database response" : "Unexpected database response"); return d; };
 const q = encodeURIComponent;
 export const db = {
   select: (table, query) => rowsOf(sbFetch(`/${table}?${query}`)),
@@ -3290,6 +3301,61 @@ async function outsideRefundsFirst(c) {
   }
   return (await db.contract(c.id)) || c;
 }
+// What Stripe has on the Order's own payments that Cuvori was never told. Stripe sends a notice only to a destination that is
+// switched on and has that kind ticked, does not send it later once the destination is on again, and calls "not delivered"
+// only what it tried to deliver: with Cuvori's destination switched off, deleted or a kind not ticked, nothing is missing from
+// Stripe's list of notices not delivered, and an Order with a chargeback, or whose money had gone back from the Stripe dashboard,
+// was paid out without a word (check of 22-23 December 2026). So right before an automatic payout, the client's approval or
+// Cuvori's decision pays out, Stripe is asked about each of the Order's payments (the first and the price increases): a
+// chargeback or an inquiry Cuvori does not know, and a refund beyond the card-fee surplus it gave back itself, are handled as
+// if their notice had come, and the Order's note says so. Handling them is what the notices do, so one that comes later, or
+// one known already, changes nothing twice. The Order as it is then; Stripe or the database not answering, or answering with
+// a payment that can't be read, is thrown: the hourly run leaves the payout for the next hour, and a person's own step goes on
+// as before (their approval is never lost to one unanswered question).
+// Never called while the Order's lock is held: what it calls takes it.
+export async function unheardCounted(c0) {
+  if (c0.paid_mode && STRIPE_MODE && c0.paid_mode !== STRIPE_MODE) return c0;          // paid in the other mode: these keys can't see it
+  const funds = await savedFundRows(c0), found = [];
+  for (const pi of [...new Set([c0.stripe_payment_intent, ...funds.map(f => f.provider_ref)].filter(isPi))]) {
+    const p = await stripe("GET", `/payment_intents/${pi}`, { "expand[]": "latest_charge" });
+    const ch = p && p.latest_charge && typeof p.latest_charge === "object" ? p.latest_charge : null;
+    if (!ch || !isStripeId(ch.id) || ch.payment_intent !== pi || !Number.isSafeInteger(ch.amount_refunded)) throw unheardUnread(pi, "its charge");
+    if (ch.disputed !== false) found.push(...await unheardDisputes(c0.id, pi));
+    const line = funds.find(f => f.provider_ref === pi);
+    if (ch.amount_refunded > nz(line && line.fee_refund_cents) && await unheardRefund(c0.id, ch)) found.push(`a refund on payment ${pi}`);
+  }
+  if (found.length) {
+    console.error("found at Stripe before a payout, no notice of it had reached Cuvori", c0.id, found.join("; "));
+    await putNote(c0.id, n => addNote(n, `found at Stripe when the payout was due, before any notice of it reached Cuvori: ${found.join("; ")}. Check in Stripe → Workbench → Webhooks that Cuvori's destination is switched on and has the nine events of SETUP.md, Part 5, step 4`));
+  }
+  return (await db.contract(c0.id)) || c0;
+}
+const unheardUnread = (pi, what) => { const e = new Error(`payment ${pi}: ${what} could not be read at Stripe before a payout`); e.outcomeUnknown = true; return e; };
+// a payment's chargebacks and inquiries Cuvori does not know yet, each handled as its notice would be; what was found, in words
+async function unheardDisputes(id, pi) {
+  const ds = ((await stripe("GET", "/disputes", { payment_intent: pi, limit: 10 })) || {}).data, found = [];
+  if (!Array.isArray(ds) || ds.some(d => !d || !isStripeId(d.id) || typeof d.status !== "string")) throw unheardUnread(pi, "its chargebacks");
+  for (const d of ds) {
+    if (decidedOrEnded(d) && d.status !== "lost") continue;                             // decided for Cuvori, or ended: nothing was taken
+    const c = await db.contract(id), o = { ...d, payment_intent: pi };
+    if (isInquiry(d)) { if (hasNote(c && c.money_error, inquiryNoteOf(pi))) continue; await onDisputeCreated(o); found.push(`the bank's inquiry ${d.id} on payment ${pi}`); }
+    else if (d.status === "lost") {
+      if ((c && c.chargeback_id === d.id && c.chargeback_status === "lost") || await db.one("money_keys", `scope=eq.${q(`chargeback_result:${id}:${d.id}`)}&select=scope`)) continue;
+      await onDisputeClosed(o); found.push(`chargeback ${d.id} on payment ${pi}, decided for the client`);
+    } else { if (c && (c.chargeback_id === d.id || hasNote(c.money_error, otherCbNote(d.id)))) continue; await onDisputeCreated(o); found.push(`chargeback ${d.id} on payment ${pi}`); }
+  }
+  return found;
+}
+// a payment's refunds made in the Stripe dashboard, mirrored as their notice would be; whether the Order counts more given back
+async function unheardRefund(id, ch) {
+  const unlock = await lockOrder(id);
+  try {
+    const c = await db.contract(id); if (!c) return false;
+    await (isPlan2(c) ? mirrorOutsideRefundV2(c, ch) : mirrorOutsideRefund(c, ch));
+    const now = await db.contract(id);
+    return !!now && (nz(now.refunded_cents) !== nz(c.refunded_cents) || now.status !== c.status);
+  } finally { await unlock(); }
+}
 // What of a payment's refunds made in the dashboard had already been paid out to the freelancer (money that went out twice)
 // is said on the Order from its lines, not from what the notice found new: the lines are written first, so when the first
 // try broke off after them (the Order's write refused, or its answer lost) and Stripe sent the notice again, it was never
@@ -4848,6 +4914,20 @@ export async function onDisputeClosed(o) {
     return r;
   }
   finally { await unlock(); }
+}
+// The hourly run, for a chargeback recorded as open: Stripe is asked whether the bank has decided. Its decision comes as one
+// notice (charge.dispute.closed); with Cuvori's destination at Stripe off then, or when recording the chargeback broke off and
+// no notice comes again, the Order stayed frozen for good, also when the bank had decided for Cuvori (check of 22-23 December
+// 2026). Decided: handled as that notice would be (one that comes later changes nothing twice), and true; still open, or paid
+// in Stripe's other mode: false. Stripe not answering, or answering about something else, is thrown: asked again the next hour.
+export async function chargebackDecided(c) {
+  if (c.paid_mode && STRIPE_MODE && c.paid_mode !== STRIPE_MODE) return false;         // these keys can't see it
+  const d = await stripe("GET", `/disputes/${c.chargeback_id}`);
+  if (!d || d.id !== c.chargeback_id || typeof d.status !== "string") throw new Error(`chargeback ${c.chargeback_id} could not be read at Stripe`);
+  if (!decidedOrEnded(d)) return false;
+  console.error("the bank decided a chargeback and no notice of it was handled: handled now", c.id, d.id, d.status);
+  await onDisputeClosed(d);
+  return true;
 }
 // the notes of a decision that a chargeback dropped: "decision not on record", and its stopped settlement's
 const droppedDecision = (n) => isDecisionNote(n) || n.startsWith(stepHead("settlement"));
