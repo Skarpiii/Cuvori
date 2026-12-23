@@ -15,7 +15,9 @@
 //    error status such as 502 with a web page, or an answer that breaks off or stalls past the 8-second limit while it is
 //    being read) is not an answer: what the last run found stands (Q1.12, Q1.15, Q1.16; update 82 held the payouts on the
 //    last two and said the list could not be read, against SETUP.md, until update 83); so is an answer that can't be read to
-//    another question, the one about Cuvori's own Stripe account asked at a cold start (Q1.13)
+//    another question, the one about Cuvori's own Stripe account asked at a cold start (Q1.13). With nothing found before,
+//    Cuvori can't be sure, so the payouts wait too and the admin page says it could not find out (update 88, check of 22-23
+//    December 2026: until then these checks demanded that the Order due was paid out)
 // Q2 (the same list) a list that says there is more, but whose last entry has no event id (Stripe refuses to go on from
 //    it: 400), or that has no entry at all: the payouts wait. Breaks: the next list asked from the bad id (Stripe's 400 was
 //    taken as "Stripe not answering", nothing found before, and the Order was paid out), or the list taken as ended
@@ -41,7 +43,8 @@
 //    there is more; the next page fails (Stripe's error 500, the connection cut half-way, a stall past the 8-second limit).
 //    The payouts on a date wait, and the admin page says "at least 1" and that Stripe stopped answering before the rest of
 //    its list was read (at most 400 characters); the next run that cannot ask Stripe keeps them waiting. With nothing missed
-//    on the pages read, the last run's finding stands (as when Stripe does not answer at all). Before update 84 the run set
+//    on the pages read, the last run's finding stands, or, with none, the payouts wait because Cuvori can't be sure (as when
+//    Stripe does not answer at all; update 88). Before update 84 the run set
 //    aside what the first page showed and, with nothing found before, the Order due was paid out (10000) in all three cases
 //    (the same in update 80's code for the error and the cut connection)
 // The other breaks no check noticed:
@@ -124,28 +127,29 @@ await guard("Q1", async () => {
     vuln(!j2.held || !UNREAD.test(note2) || paid2 !== 0 || j3.held || x.released_cents !== 10000 || notes3.some(n => UNREAD.test(n)),
       `Q1.6 after that, a run that can't ask Stripe -> held ${j2.held ? "yes" : "no"}, paid out ${paid2}, the note: ${JSON.stringify(note2.slice(0, 60))}; then a run whose list reads normally, nothing missing -> held ${j3.held ? "yes" : "no"}, paid out ${x.released_cents}, the note still there: ${notes3.some(n => UNREAD.test(n))} (must: held with the same note, then 10000 paid out and the note gone)`);
   }
-  // the boundary: Stripe not answering (an error status, its page not JSON) is not an answer: what the last run found stands
+  // the boundary: Stripe not answering (an error status, its page not JSON) is not an answer: what the last run found stands, and with nothing found Cuvori can't be sure: the payouts wait
+  const UNSURE = (notes) => notes.filter(n => /could not find out which of Stripe's notices/.test(n)).length === 1 && !notes.some(n => UNREAD.test(n));
   const gateway = { status: 502, body: "<html><body>502 Bad Gateway</body></html>", type: "text/html" };
   clearNotices(); hooks.stripe = null; NET.events = gateway;
-  const y = await dueOrder(); const jy = await hourly(); NET.events = null;
+  const y = await dueOrder(); const jy = await hourly(); NET.events = null; const sureY = UNSURE(await adminNotes());
   clearNotices(); NET.events = { status: 200, body: "null" };
   const z = await dueOrder(); const jz1 = await hourly(); NET.events = gateway; const jz2 = await hourly(); NET.events = null;
   const noteZ = (await adminNotes())[0] || "";
-  vuln(jy.held || y.released_cents !== 10000 || !jz1.held || !jz2.held || z.released_cents !== 0 || !UNREAD.test(noteZ),
-    `Q1.12 Stripe not answering (502 with a web page) -> with nothing found before: held ${jy.held ? "yes" : "no"}, the Order due paid out ${y.released_cents}; after a run whose answer could not be read: held ${jz2.held ? "yes" : "no"}, paid out ${z.released_cents}, the note: ${JSON.stringify(noteZ.slice(0, 60))} (must: the last run's finding stands: 10000 paid out the first time; held, nothing paid out and the note kept the second)`);
+  vuln(!jy.held || y.released_cents !== 0 || !sureY || !jz1.held || !jz2.held || z.released_cents !== 0 || !UNREAD.test(noteZ),
+    `Q1.12 Stripe not answering (502 with a web page) -> with nothing found before: held ${jy.held ? "yes" : "no"}, the Order due paid out ${y.released_cents}, a note that Cuvori could not find out: ${sureY ? "yes" : "NO"}; after a run whose answer could not be read: held ${jz2.held ? "yes" : "no"}, paid out ${z.released_cents}, the note: ${JSON.stringify(noteZ.slice(0, 60))} (must: held, nothing paid out and that note the first time; held, nothing paid out and the last run's note kept the second)`);
   // the answer that can't be read is Stripe's answer about Cuvori's own account (asked once, at a cold start, before the list)
   clearNotices(); hooks.stripe = null;
   const w = await dueOrder(); lib.forgetStripeMode(); NET.account = 1;
   const jw = await hourly(); const notesW = await adminNotes(); const left = NET.account; NET.account = 0;
-  vuln(left !== 0 || jw.held || w.released_cents !== 10000 || notesW.some(n => UNREAD.test(n)),
-    `Q1.13 Stripe's answer about Cuvori's own account unreadable once (200, a web page) at a cold start, nothing found before -> asked ${1 - left}x; held ${jw.held ? "yes" : "no"}; the Order due paid out ${w.released_cents}; a note saying the list could not be read: ${notesW.some(n => UNREAD.test(n)) ? "yes" : "no"} (must: not the list's answer: the last run's finding stands, 10000 paid out, no such note)`);
+  vuln(left !== 0 || !jw.held || w.released_cents !== 0 || !UNSURE(notesW),
+    `Q1.13 Stripe's answer about Cuvori's own account unreadable once (200, a web page) at a cold start, nothing found before -> asked ${1 - left}x; held ${jw.held ? "yes" : "no"}; the Order due paid out ${w.released_cents}; only the note that Cuvori could not find out: ${UNSURE(notesW) ? "yes" : "NO"} (must: not the list's answer: held, nothing paid out, that note)`);
   // a whole answer cut short (it ends cleanly, half a list): one that can't be read
   clearNotices(); NET.events = { status: 200, body: '{"object":"list","data":[{"id":"evt_1Dec18Q14aaaa","object":"event",' };
   const v = await dueOrder(); const jv = await hourly(); NET.events = null; const noteV = (await adminNotes())[0] || "";
   vuln(!jv.held || v.released_cents !== 0 || !UNREAD.test(noteV),
     `Q1.14 Stripe's list of notices not delivered everywhere, a list cut short (it ends cleanly), status 200 -> held ${jv.held ? "yes" : "no"}; the Order due paid out ${v.released_cents}; the admin page's first note: ${JSON.stringify(noteV.slice(0, 60))} (must: held, nothing paid out, the note)`);
   // an answer that breaks off (the connection cut half-way through the list) or stalls past the 8-second limit while it is
-  // being read: Stripe not answering, the last run's finding stands
+  // being read: Stripe not answering, the last run's finding stands, and with none the payouts wait
   const enc = new TextEncoder(), json = { "content-type": "application/json" };
   const cut = (init) => new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode('{"object":"list","data":[{"id":"evt_1Ab')); c.error(new TypeError("terminated")); } }), { status: 200, headers: json });
   const stall = (init) => new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode('{"object":"list",')); if (init.signal) init.signal.addEventListener("abort", () => c.error(init.signal.reason)); } }), { status: 200, headers: json });
@@ -155,8 +159,8 @@ await guard("Q1", async () => {
     const a = await dueOrder(); const t0 = Date.now(); const ja = await hourly(); const secs = (Date.now() - t0) / 1000; NET.events = null; const notesA = await adminNotes();
     clearNotices(); NET.events = { status: 200, body: "null" };
     const b = await dueOrder(); const jb1 = await hourly(); NET.events = { make }; const jb2 = await hourly(); NET.events = null;
-    vuln(ja.held || a.released_cents !== 10000 || notesA.some(m => UNREAD.test(m)) || !jb1.held || !jb2.held || b.released_cents !== 0,
-      `${n} Stripe answers 200, then ${what} -> with nothing found before (${secs.toFixed(1)} s): held ${ja.held ? "yes" : "no"}, the Order due paid out ${a.released_cents}, a note saying the list could not be read: ${notesA.some(m => UNREAD.test(m)) ? "yes" : "no"}; after a run whose answer could not be read: held ${jb2.held ? "yes" : "no"}, paid out ${b.released_cents} (must: Stripe not answering, the last run's finding stands: 10000 paid out, no such note, the first time; held, nothing paid out, the second)`);
+    vuln(!ja.held || a.released_cents !== 0 || !UNSURE(notesA) || !jb1.held || !jb2.held || b.released_cents !== 0,
+      `${n} Stripe answers 200, then ${what} -> with nothing found before (${secs.toFixed(1)} s): held ${ja.held ? "yes" : "no"}, the Order due paid out ${a.released_cents}, only the note that Cuvori could not find out: ${UNSURE(notesA) ? "yes" : "NO"}; after a run whose answer could not be read: held ${jb2.held ? "yes" : "no"}, paid out ${b.released_cents} (must: Stripe not answering: held, nothing paid out, that note, the first time; held, nothing paid out, the second)`);
   }
   clearInterval(awake);
 });
@@ -308,15 +312,15 @@ await guard("Q9", async () => {
     vuln(!j2.held || paid2 !== 0 || !PART.test(note2) || j3.held || x.released_cents !== 10000 || notes3.some(n => PART.test(n)),
       `Q9.4 after that, a run that can't ask Stripe -> held ${j2.held ? "yes" : "no"}, paid out ${paid2}, the note: ${JSON.stringify(note2.slice(0, 60))}; then a run whose list reads normally, nothing missing -> held ${j3.held ? "yes" : "no"}, paid out ${x.released_cents}, the note still there: ${notes3.some(n => PART.test(n))} (must: held with the same note, then 10000 paid out and the note gone)`);
   }
-  // nothing missed on the first page, the next one fails: Stripe not answering, the last run's finding (none) stands
+  // nothing missed on the first page, the next one fails: Stripe not answering and nothing found before, so Cuvori can't be sure: the payouts wait
   setPage1(false); NET.events = { make: (init, u) => (u.searchParams.get("starting_after") ? fails[0][1]() : firstPage()) };
-  const y = await dueOrder(); const jy = await hourly(); NET.events = null;
+  const y = await dueOrder(); const jy = await hourly(); NET.events = null; const unsureY = (await adminNotes()).some(n => /could not find out which of Stripe's notices/.test(n));
   // and when the last run had found notices missing, they still count
   setPage1(false); DB.money_keys.push({ scope: "hourly:notices_missed", key: JSON.stringify({ count: 2, oldest: now() - 7200 }), created_at: new Date().toISOString() });
   NET.events = { make: (init, u) => (u.searchParams.get("starting_after") ? fails[0][1]() : firstPage()) };
   const z = await dueOrder(); const jz = await hourly(); NET.events = null; const kept = DB.money_keys.find(k => k.scope === "hourly:notices_missed");
-  vuln(jy.held || y.released_cents !== 10000 || !jz.held || z.released_cents !== 0 || !kept || !/"count":2/.test(kept.key),
-    `Q9.5 the first page shows nothing missed, then Stripe's error 500 on the next page -> nothing found before: held ${jy.held ? "yes" : "no"}, the Order due paid out ${y.released_cents}; the last run had found 2 missing: held ${jz.held ? "yes" : "no"}, paid out ${z.released_cents}, its finding kept: ${kept ? kept.key : "none"} (must: the last run's finding stands: 10000 paid out the first time; held, nothing paid out and the finding kept the second)`);
+  vuln(!jy.held || y.released_cents !== 0 || !unsureY || !jz.held || z.released_cents !== 0 || !kept || !/"count":2/.test(kept.key),
+    `Q9.5 the first page shows nothing missed, then Stripe's error 500 on the next page -> nothing found before: held ${jy.held ? "yes" : "no"}, the Order due paid out ${y.released_cents}, a note that Cuvori could not find out: ${unsureY ? "yes" : "NO"}; the last run had found 2 missing: held ${jz.held ? "yes" : "no"}, paid out ${z.released_cents}, its finding kept: ${kept ? kept.key : "none"} (must: held, nothing paid out and that note the first time; held, nothing paid out and the finding kept the second)`);
   clearInterval(awake);
   // the longest such note: 1,999 notices, the longest date
   const longest = lib.missedText({ count: 1999, oldest: Date.UTC(2026, 8, 30, 23, 59) / 1000, part: true });
