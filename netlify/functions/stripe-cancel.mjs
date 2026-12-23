@@ -2,7 +2,7 @@
 // client, except what a won chargeback pulled back from the freelancer and is still owed to them (theirs, paid
 // to them once the Order is closed). A client who wants out after funding asks the freelancer (or opens a dispute); money never
 // moves on one side's say-so in the other direction.
-import { escrowEnabled, db, userFromRequest, json, bad, refuse, settle, readJson, safe, limitTries, heldCents, orderEvent, chargebackOpen, cut, closeCheckout, moneyUnchanged, owedBack, countFirst, payoutsNotCounted } from "../lib/cuvori.mjs";
+import { escrowEnabled, db, userFromRequest, json, bad, refuse, settle, readJson, safe, limitTries, heldCents, orderEvent, chargebackOpen, cut, closeCheckout, moneyUnchanged, owedBack, countFirst, payoutsNotCounted, unheardCounted } from "../lib/cuvori.mjs";
 
 // a database filter: the column is still what was read (null included)
 const same = (col, v) => (v == null ? `${col}=is.null` : `${col}=eq.${Number(v)}`);
@@ -30,6 +30,12 @@ export default safe(async (req) => {
   // chargeback's re-payment may still be owed to the freelancer (that stays theirs, so less than all that is held goes back)
   // (and a payout Stripe made that the Order does not count yet, a part's or a re-payment: the cancel counts it first, below)
   if (preview === true) return json(200, { ok: true, refund_cents: Math.max(held - await owedBack(c) - await payoutsNotCounted(c), 0) });
+  // a chargeback, or a refund made in the Stripe dashboard, that no notice told Cuvori (its destination at Stripe switched off)
+  // is handled first, so the cancel gives back what is really held and is refused with the reason when there is nothing to give
+  // (unheardCounted; second check of 23 December 2026: Stripe refused the refund and the Order hung half-way, "resolving", for
+  // good). Stripe not answering here, the cancel goes on: the step that gives the money back asks again (settle).
+  c = await unheardCounted(c).catch(e => { console.error("asking Stripe about the Order's payments before a cancel failed", c.id, e && e.message); return c; });
+  if (chargebackOpen(c)) return json(409, { error: "A card chargeback is open on this payment. Nothing can move until the bank decides.", code: "chargeback_open" });
   let row = c.status === "resolving" && c.resolution === "refund" && c.resolved_by === me.id ? c : null;   // resume
   if (!row) {
     if (!["funded", "delivered"].includes(c.status)) return refuse(409, "This order cannot be cancelled right now", "cannot_cancel");

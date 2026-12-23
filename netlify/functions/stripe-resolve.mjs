@@ -70,7 +70,8 @@ export default safe(async (req) => {
   if (c.payment_mode !== "escrow") return bad("This order is not holding money", 409);
   // a chargeback, or a refund made in the Stripe dashboard, that no notice told Cuvori (its destination at Stripe switched
   // off) is handled first, so the decision divides what is really held (unheardCounted; check of 22-23 December 2026).
-  // Stripe not answering that question never stops the decision.
+  // Stripe not answering here, the payout step asks again, and if it can't be asked then either the decision stays recorded
+  // and the payout waits (askedFirst).
   c = await unheardCounted(c).catch(e => { console.error("asking Stripe about the Order's payments before a decision failed", c.id, e && e.message); return c; });
   if (chargebackOpen(c)) return json(409, { error: "A card chargeback is open on this payment. Nothing can move until the bank decides.", code: "chargeback_open" });
   // what is still held (released milestones stay released), less what a won chargeback pulled back from the freelancer and
