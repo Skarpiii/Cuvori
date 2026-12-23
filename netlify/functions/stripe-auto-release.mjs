@@ -185,12 +185,13 @@ export default async () => {
         const rows = await db.update("contracts", `id=eq.${c.id}&status=eq.delivered&auto_release_at=lte.${encodeURIComponent(now)}&${moneyUnchanged(c)}`, { status: "releasing", resolution: "release", split_editor_cents: cents, refund_cents: 0, resolved_at: now, auto_release_at: null });
         row = rows && rows[0] || null;
         if (!row) continue;                                               // disputed / sent back / delivered again / paid into meanwhile
-        await settle(row, null, "auto_release");
+        await settle(row, null, "auto_release", true);                     // (Stripe was asked just above)
       } else {
         const ev = c.status === "releasing" ? (c.resolved_by ? "approve" : "auto_release") : (c.resolution === "refund" && c.resolved_by === c.editor ? "cancel_refund" : `resolved_${c.resolution}`);
         // Cuvori's decision carried out here (its first try lost its answer): both sides are told it now, once
         if (ev.startsWith("resolved_")) await announceDecision(row).catch(e => console.error("decision not told", c.id, e && e.message));
-        await settle(row, null, ev);
+        // a payout on a date was asked about just above; what a person approved or decided is asked about by the step itself
+        await settle(row, null, ev, ev === "auto_release");
       }
       done.push(c.id);
     } catch (e) { failed.push({ id: c.id, why: e.message }); console.error("auto-release failed for", c.id, e.message); }
@@ -245,7 +246,7 @@ export default async () => {
         const acct = await orderPayoutAccount(c);
         if (!accountReady(acct)) { await waits(c, `milestone ${m.id}`, "freelancer account not ready"); failed.push({ id: m.id, why: "freelancer account not ready" }); continue; }
       }
-      await releaseMilestone(c, m, null, m.status === "approved" ? "approve" : "auto_release");
+      await releaseMilestone(c, m, null, m.status === "approved" ? "approve" : "auto_release", true);   // (Stripe was asked just above)
       done.push(m.id);
     } catch (e) { failed.push({ id: m.id, why: e.message }); console.error("milestone auto-release failed for", m.id, e.message); }
   }
