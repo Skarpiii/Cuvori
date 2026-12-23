@@ -3,7 +3,8 @@
 // K  Stripe sends a notice only to a destination that is switched on and has that kind ticked, and calls "not delivered" only
 //    what it tried to deliver. With Cuvori's destination switched off, deleted or a kind not ticked, a chargeback or a refund
 //    made in Stripe's dashboard was therefore on no list, nothing was held, and the Order was paid out. Now Stripe is asked
-//    about the Order's own payments right before an automatic payout, and before the client's approval or Cuvori's decision pays out.
+//    about the Order's own payments right before an automatic payout, and before the client's approval or Cuvori's decision pays out
+//    (every try of those since update 89: attack-check-dec23b.mjs).
 //    K1 a whole Order on its date; K2 a part on its date; K3 a payout that had started and stopped; K4 a chargeback on the
 //    price increase's payment; K5 Stripe not answering about the payment: the payout waits, and goes out the next hour;
 //    K6 nothing wrong (nothing refunded, the card-fee surplus back, a chargeback or an inquiry decided for Cuvori): paid in
@@ -198,7 +199,7 @@ await guard("K12", async () => {
 // ---------- K13: what Cuvori knows already is not said as found, and costs no more than it must ----------
 const tell = (d, type = "charge.dispute.created") => call(fx.webhook, req("POST", "x", signed({ id: eid(), type, data: { object: { ...d } } })));
 for (const plan of [1, 2]) for (const [name, before, calls] of [
-  ["nothing happened, the card-fee surplus back at today's prices", async (c) => { chargeOf(c.stripe_payment_intent).disputed = false; }, 1],
+  ["nothing happened, the card-fee surplus back at today's prices", async (c) => { chargeOf(c.stripe_payment_intent).disputed = false; }, 2],   // (the payment, and its chargebacks: both at once)
   ["an open chargeback its notice told", async (c) => { await tell(chargeback(c.stripe_payment_intent)); }],
   ["a second chargeback noted while the first is open", async (c) => { await tell(chargeback(c.stripe_payment_intent)); const x = chargeback(c.stripe_payment_intent); await tell(x); }],
   ["an inquiry its notice told", async (c) => { await tell(chargeback(c.stripe_payment_intent, "warning_needs_response")); }],
@@ -346,7 +347,7 @@ await guard("M5", async () => {
   const s = fs.readFileSync(root + "/SETUP.md", "utf8"), p5 = s.slice(s.indexOf("## Part 5"), s.indexOf("## Part 6"));
   const said = {
     "the destination must stay on, with the nine events ticked": /destination must stay switched on, with all nine events ticked/.test(p5),
-    "what Cuvori does when it was off": /asks Stripe about the Order's own payments right before every automatic payout, and before the client's approval or your decision pays out/.test(p5),
+    "what Cuvori does when it was off": /asks Stripe about the Order's own payments right before every payout to the freelancer/.test(p5),
     "the admin page's new note": /could not find out which of Stripe's notices/.test(p5),
     "the bank's decision is asked for": /asks Stripe whether the bank has decided a chargeback that is still open/.test(p5),
     "a restricted key's access": /is a restricted key \(`rk_…`\), give the key read access to \*\*Events\*\*/.test(p5),
