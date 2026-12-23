@@ -1,7 +1,7 @@
 // POST { contract_id, decision, editor_percent, note } — admin only. Hardened copy.
 // Decides a dispute (release / refund / split), and can take over a release that got stuck before any
 // transfer was made (freelancer's account closed, for example) so the client is not left waiting for ever.
-import { escrowEnabled, db, stripe, userFromRequest, json, bad, settle, readJson, safe, limitTries, heldCents, chargebackOpen, transfersOf, lockOrder, cut, closeCheckout, moneyUnchanged, FEE_REFUND, isPi, isPlan2, fail, owedBack, decisionRecorded, countFirst, freelancerCancel, announceDecision } from "../lib/cuvori.mjs";
+import { escrowEnabled, db, stripe, userFromRequest, json, bad, settle, readJson, safe, limitTries, heldCents, chargebackOpen, transfersOf, lockOrder, cut, closeCheckout, moneyUnchanged, FEE_REFUND, isPi, isPlan2, fail, owedBack, decisionRecorded, countFirst, freelancerCancel, announceDecision, unheardCounted } from "../lib/cuvori.mjs";
 
 // What of a stuck decision has moved at Stripe already (null: nothing). Its own transfer to the freelancer (a whole-order
 // transfer tagged with this decision, or an untagged one from older code that the books don't show), and refunds Cuvori
@@ -68,6 +68,10 @@ export default safe(async (req) => {
   // nobody decides about their own money: an Order on which the admin is the client or the freelancer is decided by another admin
   if (c.client === me.id || c.editor === me.id) return bad("You are the client or the freelancer on this Order, so another admin has to decide it.", 403);
   if (c.payment_mode !== "escrow") return bad("This order is not holding money", 409);
+  // a chargeback, or a refund made in the Stripe dashboard, that no notice told Cuvori (its destination at Stripe switched
+  // off) is handled first, so the decision divides what is really held (unheardCounted; check of 22-23 December 2026).
+  // Stripe not answering that question never stops the decision.
+  c = await unheardCounted(c).catch(e => { console.error("asking Stripe about the Order's payments before a decision failed", c.id, e && e.message); return c; });
   if (chargebackOpen(c)) return json(409, { error: "A card chargeback is open on this payment. Nothing can move until the bank decides.", code: "chargeback_open" });
   // what is still held (released milestones stay released), less what a won chargeback pulled back from the freelancer and
   // is still owed to them: that is theirs, paid to them once the Order is closed, never divided (check of 2 November)
