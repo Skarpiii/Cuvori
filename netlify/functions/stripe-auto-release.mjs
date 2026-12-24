@@ -2,7 +2,7 @@
 // Releases whole Orders and single milestones whose review window has passed with no answer, finishes
 // releases and decisions that failed at the provider earlier (money settling, account not ready), and
 // expires stale job posts. Everything it does is idempotent; running it twice changes nothing.
-import { escrowEnabled, WEBHOOK_SECRET_OK, sweepHeldApart, announceDecision, tellDecisions, markCountedParts, INQUIRY_HEAD, db, stripe, isSession, applyPaidSession, settle, releaseMilestone, json, heldCents, owedCents, MIN_TOPUP_CENTS, isBanned, orderPayoutAccount, accountReady, chargebackOpen, inquiryOpen, inquiryStillOpen, repayWon, coverChargeback, nextChargeback, OTHER_CB, hasNote, acctCols, settleFee, closeCheckout, moneyUnchanged, repairFirstLines, repairTopupLines, repairPayoutLines, retryLateRefunds, repairPlan2Lines, recordPlan2Fees, retryStates, retryDue, retryTries, retryLater, retryDone, FEE_WAIT_MS, noteFeeUnknown, retryOrder, RETRY_READ, decisionMissing, closeEmptyOrders, takeoverUnfinished, noteShortPart, outsideRefundsCounted, payoutWaits, noticesNotReceived, noticesUnsure, unheardCounted, chargebackDecided, noticesMissedSeen, noticesMissedSave, noticesForget, missedText, noticesHeld } from "../lib/cuvori.mjs";
+import { escrowEnabled, WEBHOOK_SECRET_OK, sweepHeldApart, announceDecision, tellDecisions, markCountedParts, INQUIRY_HEAD, db, stripe, isSession, applyPaidSession, settle, releaseMilestone, json, heldCents, owedCents, MIN_TOPUP_CENTS, isBanned, orderPayoutAccount, accountReady, chargebackOpen, inquiryOpen, inquiryStillOpen, repayWon, coverChargeback, nextChargeback, OTHER_CB, hasNote, acctCols, settleFee, closeCheckout, moneyUnchanged, repairFirstLines, repairTopupLines, repairPayoutLines, retryLateRefunds, repairPlan2Lines, recordPlan2Fees, retryStates, retryDue, retryTries, retryLater, retryDone, FEE_WAIT_MS, noteFeeUnknown, retryOrder, RETRY_READ, decisionMissing, closeEmptyOrders, takeoverUnfinished, noteShortPart, outsideRefundsCounted, payoutWaits, noticesNotReceived, noticesUnsure, unheardCounted, payoutAsked, chargebackDecided, noticesMissedSeen, noticesMissedSave, noticesForget, missedText, noticesHeld } from "../lib/cuvori.mjs";
 
 export const config = { schedule: "@hourly" };
 const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
@@ -72,6 +72,7 @@ const ASKED = "the client's bank asked about the payment (an inquiry): no automa
 // its date). What a person decided goes on: the client's approval, Cuvori's decision, a cancellation.
 const NO_NOTICES = "STRIPE_WEBHOOK_SECRET in Netlify can't be a Stripe webhook signing secret, so a chargeback could not reach the Order: automatic payouts wait until it is corrected";
 const UNHEARD = "a chargeback or a refund was found at Stripe that no notice had told Cuvori: the Order is not paid out";
+const UNASKED_WHY = "Stripe did not say whether the payment has a chargeback or a refund";
 const UNRECORDED = "Cuvori's decision is not on record: it waits for the admin to decide again";
 const SHORT = "not enough money is held for this part any more: it waits for Cuvori's decision";
 // An Order not released because a price increase both sides accepted is not paid in: its payment page may have been paid a
@@ -141,8 +142,15 @@ export default async () => {
   // 2026: the same silence). One set aside while the lists are read (a banned freelancer's, an unpaid increase's) is
   // noted at the end of the run, in the time left (check of 17 November 2026: written while the lists were read, before the
   // run looked at the clock, the notes of 40 such Orders at slow answers left no time for any payout at all).
-  const waits = async (c, what, why) => { await payoutWaits(c, what, why === "freelancer banned" ? "banned" : why === OWING ? "increase_unpaid" : "not_ready").catch(e => console.error("payout note not saved", c && c.id, e && e.message)); };
+  const waits = async (c, what, why) => { await payoutWaits(c, what, why === "freelancer banned" ? "banned" : why === OWING ? "increase_unpaid" : why === UNASKED_WHY ? "unasked" : "not_ready").catch(e => console.error("payout note not saved", c && c.id, e && e.message)); };
   const notes = [], noteLater = (c, what, why) => notes.push({ c, what, why });
+  // Stripe asked about the Order's own payments right before a payout the hourly run makes (unheardCounted). Not answered: that
+  // payout waits for the next hour and its Order says so (check of 24 December 2026: it waited in silence, for good when the
+  // question was refused every time); answered: that note goes.
+  const askAbout = async (c, what) => {
+    try { return await payoutAsked(await unheardCounted(c), what); }
+    catch (e) { noteLater(c, what, UNASKED_WHY); throw e; }
+  };
   // due: delivered, the review window over. Not while a chargeback or the bank's inquiry is open on the Order's payment,
   // and not while a price increase both sides accepted is not paid in: closing the Order then would drop the increase
   // for good (the client pays it, or the admin decides). The client's own approval and the admin's decision still work.
@@ -161,9 +169,9 @@ export default async () => {
     try {
       if (chargebackOpen(c)) { skipped.push({ id: c.id, why: "chargeback open" }); continue; }
       // Stripe is asked about the Order's own payments right before it is paid out on a date, or before such a payout that
-      // stopped is tried again (unheardCounted; Stripe not answering: this Order waits for the next hour)
+      // stopped is tried again (askAbout; Stripe not answering: this Order waits for the next hour, and says so)
       if (c.status === "delivered" || (c.status === "releasing" && !c.resolved_by)) {
-        const x = await unheardCounted(c);
+        const x = await askAbout(c, "automatic payout");
         if (chargebackOpen(x)) { skipped.push({ id: c.id, why: UNHEARD }); continue; }           // (a refund: the step below, or the payout itself, goes by what is held now)
         if (inquiryOpen(x) && await inquiryStillOpen(x)) { skipped.push({ id: c.id, why: ASKED }); continue; }
       }
@@ -234,7 +242,7 @@ export default async () => {
       if (!c || c.payment_mode !== "escrow" || !["funded", "delivered"].includes(c.status)) continue;
       if (chargebackOpen(c)) { skipped.push({ id: m.id, why: "chargeback open" }); continue; }
       // (Stripe is asked about the Order's own payments right before the part is paid, as for a whole Order above)
-      c = await unheardCounted(c);
+      c = await askAbout(c, `milestone ${m.id}`);
       if (chargebackOpen(c) || !["funded", "delivered"].includes(c.status)) { skipped.push({ id: m.id, why: UNHEARD }); continue; }
       if (m.status !== "approved" && inquiryOpen(c) && await inquiryStillOpen(c)) { skipped.push({ id: m.id, why: ASKED }); continue; }
       // a part the client approved may have its payout at Stripe already (its answer was lost): it is counted whatever the
