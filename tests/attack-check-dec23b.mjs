@@ -172,7 +172,7 @@ for (const plan of [1, 2]) for (const status of ["appeal_needs_response", "appea
   const s = fs.readFileSync(root + "/SETUP.md", "utf8"), p5 = s.slice(s.indexOf("## Part 5"), s.indexOf("## Part 6"));
   const said = {
     "every try asks": /right before every payout to the freelancer, also when a payout that stopped is tried again/.test(p5),
-    "Stripe not answering: the approval stays, the payout waits": /When Stripe does not answer that question, the client's approval or your decision stays recorded and the payout waits for the next hour/.test(p5),
+    "Stripe not answering: the approval stays, the payout waits": /When only that question goes unanswered, the client's approval or your decision stays recorded and the payout waits for the next hour/.test(p5),
     "what Stripe's docs don't say is not said as a fact": !/and does not list it as failed either/.test(p5) && /Stripe's docs do not say that its list of failed notices shows them/.test(p5),
   };
   vuln(Object.values(said).some(v => !v), `Q SETUP.md Part 5 -> ${Object.entries(said).map(([k, v]) => `${k}: ${v ? "said" : "NOT SAID"}`).join("; ")}`);
