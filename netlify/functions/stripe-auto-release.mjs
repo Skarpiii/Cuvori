@@ -2,12 +2,12 @@
 // Releases whole Orders and single milestones whose review window has passed with no answer, finishes
 // releases and decisions that failed at the provider earlier (money settling, account not ready), and
 // expires stale job posts. Everything it does is idempotent; running it twice changes nothing.
-import { escrowEnabled, WEBHOOK_SECRET_OK, sweepHeldApart, announceDecision, tellDecisions, markCountedParts, INQUIRY_HEAD, db, stripe, isSession, applyPaidSession, settle, releaseMilestone, json, heldCents, owedCents, MIN_TOPUP_CENTS, isBanned, orderPayoutAccount, accountReady, chargebackOpen, inquiryOpen, inquiryStillOpen, repayWon, coverChargeback, nextChargeback, OTHER_CB, hasNote, acctCols, settleFee, closeCheckout, moneyUnchanged, repairFirstLines, repairTopupLines, repairPayoutLines, retryLateRefunds, repairPlan2Lines, recordPlan2Fees, retryStates, retryDue, retryTries, retryLater, retryDone, FEE_WAIT_MS, noteFeeUnknown, retryOrder, RETRY_READ, decisionMissing, closeEmptyOrders, takeoverUnfinished, noteShortPart, outsideRefundsCounted, payoutWaits, noticesNotReceived, noticesUnsure, unheardCounted, unaskedNote, chargebackDecided, noticesMissedSeen, noticesMissedSave, noticesForget, missedText, noticesHeld } from "../lib/cuvori.mjs";
+import { escrowEnabled, WEBHOOK_SECRET_OK, sweepHeldApart, announceDecision, tellDecisions, markCountedParts, INQUIRY_HEAD, db, stripe, isSession, applyPaidSession, settle, releaseMilestone, json, heldCents, owedCents, MIN_TOPUP_CENTS, isBanned, orderPayoutAccount, accountReady, chargebackOpen, inquiryOpen, inquiryStillOpen, repayWon, coverChargeback, nextChargeback, OTHER_CB, hasNote, acctCols, settleFee, closeCheckout, moneyUnchanged, repairFirstLines, repairTopupLines, repairPayoutLines, retryLateRefunds, repairPlan2Lines, recordPlan2Fees, retryStates, retryDue, retryTries, retryLater, retryDone, FEE_WAIT_MS, noteFeeUnknown, retryOrder, RETRY_READ, decisionMissing, closeEmptyOrders, takeoverUnfinished, noteShortPart, outsideRefundsCounted, payoutWaits, noticesNotReceived, noticesUnsure, unheardCounted, stoppedNote, unaskedOver, payoutStopped, chargebackDecided, noticesMissedSeen, noticesMissedSave, noticesForget, missedText, noticesHeld } from "../lib/cuvori.mjs";
 
 export const config = { schedule: "@hourly" };
 const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
 // Each list (Orders due, stuck payouts and decisions) is read at most PAGES pages of PAGE rows a run: up to its 1,000
-// oldest, from which the hour's batch of 50 is taken.
+// oldest, from which the hour's batch is taken: at most 100 Orders and 50 parts (inTurn).
 const BATCH = 50, PAGE = 200, PAGES = 5;
 // The freelancers among `ids` who can't be paid right now, from the database alone (no Stripe call): banned (no profile
 // counts as banned, as everywhere), or their Stripe setup not finished by the "ready" mark that every account check and
@@ -34,23 +34,31 @@ async function unpayable(ids) {
 }
 // The hour's batch. What can't be paid out now is set aside before it takes a place: hold(row) says why (a chargeback or
 // the bank's inquiry open, a price increase not paid in), and so does a banned freelancer (unless banned ones only go
-// last: a step already started may have its transfer at Stripe and only needs to be counted). A freelancer whose ready
-// mark says their Stripe setup isn't finished goes after everyone else: Stripe is asked about them only when there is
-// room, so a mark that is behind still catches up. So does an Order whose note says Stripe did not answer about its payment
-// (unaskedNote): 50 such Orders, refused every hour, took every place, and no newer Order was ever paid (second check of
-// 24 December 2026). noteOf(row): its Order's note. Orders that fail every hour can no longer hold back every other
-// automatic release (audit of 31 October: the oldest 50 were tried, and only those).
+// last: a step already started may have its transfer at Stripe and only needs to be counted). ready: nothing is known against
+// it. later: its freelancer's ready mark says their Stripe setup isn't finished (a mark that is behind still catches up), or
+// its Order's note says that a step of it stopped (stoppedNote; noteOf(row): that note). Orders that fail every hour can no
+// longer hold back every other automatic release (audit of 31 October: the oldest 50 were tried, and only those; second
+// check of 24 December 2026: 50 whose question Stripe refused took every place).
 async function sortOut(rows, editorOf, hold, aside, into, bannedLast = false, noteOf = r => r.money_error) {
   const cannot = await unpayable(rows.map(editorOf).filter(Boolean));
   for (const r of rows) {
     const no = cannot.get(editorOf(r));
     const why = (await hold(r)) || (no === "freelancer banned" && !bannedLast ? no : null);
     if (why) { await aside(r, why); continue; }
-    (no || unaskedNote(noteOf(r)) ? into.later : into.ready).push(r);
+    (no || stoppedNote(noteOf(r)) ? into.later : into.ready).push(r);
   }
 }
-const batch = (into) => [...into.ready, ...into.later].slice(0, BATCH);
-// a list read page by page, oldest first, until the hour's batch is full of rows that can be worked on. Each page starts
+// The order the run works in: the ready ones, oldest first, and in every fifth place (and after them) one of the later ones,
+// drawn by lot, so each of them has its turn sooner or later whatever the others do, also when the run's time is up early.
+// Oldest first among them too, an Order that had failed once never came round again behind 50 older ones that can never
+// be paid (third check of 24 December 2026).
+function inTurn({ ready, later }, places) {
+  const first = ready.slice(), rest = later.slice(), list = [];
+  while (list.length < places && first.length + rest.length)
+    list.push(rest.length && (!first.length || list.length % 5 === 4) ? rest.splice(Math.floor(Math.random() * rest.length), 1)[0] : first.shift());
+  return list;
+}
+// a list read page by page, oldest first, until the hour's batch is full of rows nothing is known against. Each page starts
 // where the one before ended, and only an empty page is the end: one answer holds at most what Supabase's "Max rows"
 // allows (1,000 unless changed), and set under a page, a shorter answer was taken for the last one, so the rows after it
 // were never read (check of 18 November 2026). The list's order ends with the id (`oldestFirst`): Postgres gives rows of one
@@ -65,7 +73,7 @@ async function batchOf(table, query, editorOf, hold, aside, bannedLast = false) 
     from += page.length;
     await sortOut(page.filter(r => !seen.has(r.id) && seen.add(r.id)), editorOf, hold, aside, into, bannedLast);
   }
-  return batch(into);
+  return into;
 }
 const ASKED = "the client's bank asked about the payment (an inquiry): no automatic release until it ends";
 // Stripe's notices can't be checked (STRIPE_WEBHOOK_SECRET in Netlify can't be a signing secret; the admin page says so): a
@@ -98,7 +106,7 @@ async function owing(c) {
 }
 
 // Netlify stops a scheduled function after 30 seconds. The run stops starting new work in time, so it never stops in the
-// middle of a step, and each part of it gets its turn every hour: what is left waits for the next run (oldest first).
+// middle of a step, and each part of it gets its turn every hour: what is left waits for the next run (its order: inTurn).
 // The notes on payouts that wait come last: they never take the payouts' time.
 const LIMITS = { orders: 12e3, parts: 17e3, chargebacks: 20e3, repairs: 25e3, notes: 26e3 };
 
@@ -153,22 +161,26 @@ export default async () => {
     try { return await unheardCounted(c); }
     catch (e) { noteLater(c, what, UNASKED_WHY); throw e; }
   };
+  // a payout that failed: said on its Order at the end of the run, unless something says it already (payoutStopped)
+  const stopped = [], stoppedLater = (c, what, e) => stopped.push({ c, what, e });
   // due: delivered, the review window over. Not while a chargeback or the bank's inquiry is open on the Order's payment,
   // and not while a price increase both sides accepted is not paid in: closing the Order then would drop the increase
   // for good (the client pays it, or the admin decides). The client's own approval and the admin's decision still work.
-  const due = !byDate ? [] : await batchOf("contracts", `status=eq.delivered&payment_mode=eq.escrow&auto_release_at=lte.${encodeURIComponent(now)}&select=*&${oldestFirst("auto_release_at")}`, c => c.editor,
+  const due = !byDate ? { ready: [], later: [] } : await batchOf("contracts", `status=eq.delivered&payment_mode=eq.escrow&auto_release_at=lte.${encodeURIComponent(now)}&select=*&${oldestFirst("auto_release_at")}`, c => c.editor,
     async c => chargebackOpen(c) ? "chargeback open" : inquiryOpen(c) && await inquiryStillOpen(c) ? ASKED : owedCents(c) >= MIN_TOPUP_CENTS ? owing(c) : null,
     async (c, why) => { aside(c, why); if (why === "freelancer banned" || why === OWING) noteLater(c, "automatic payout", why); });
   // stuck: a release or a decision whose money move failed earlier; not one that started a moment ago. Oldest first; one
-  // that still has to pay a freelancer who can't be paid goes last (it may only need its transfer at Stripe counted).
+  // that still has to pay a freelancer who can't be paid goes with the later ones (it may only need its transfer at Stripe
+  // counted), and so does one whose note says why it stopped (inTurn).
   // Cuvori's decision is carried out only once it is on record (its history line): one whose record could not be saved
   // waits for the admin, and the Order's note says so (decisionMissing; check of 2 November: it was carried out anyway)
   const stuck = await batchOf("contracts", `status=in.(releasing,resolving)&payment_mode=eq.escrow&resolved_at=lte.${encodeURIComponent(ago(10))}&select=*&${oldestFirst("resolved_at")}`,
     c => (Number.isInteger(c.split_editor_cents) && c.split_editor_cents > 0 && !c.stripe_transfer_id ? c.editor : null),
     async c => chargebackOpen(c) ? "chargeback open" : await decisionMissing(c) ? UNRECORDED : c.status === "releasing" && !c.resolved_by && !byDate ? HELD : c.status === "releasing" && !c.resolved_by && inquiryOpen(c) && await inquiryStillOpen(c) ? ASKED : null, aside, true);
-  // (the ones Stripe did not answer about last time go after both lists: refused again, they never take the others' time)
-  const unasked = [...due, ...stuck].filter(c => unaskedNote(c.money_error));
-  for (const c of [...[...due, ...stuck].filter(c => !unasked.includes(c)), ...unasked]) {
+  // (one order for both lists: up to 50 of each, then the rest while there is room; the later ones of either take turns with
+  // each other)
+  const firstOf = (l) => l.ready.slice(0, BATCH), restOf = (l) => l.ready.slice(BATCH);
+  for (const c of inTurn({ ready: [...firstOf(due), ...firstOf(stuck), ...restOf(due), ...restOf(stuck)], later: [...due.later, ...stuck.later] }, 2 * BATCH)) {
     if (over("orders")) { waiting++; continue; }
     try {
       if (chargebackOpen(c)) { skipped.push({ id: c.id, why: "chargeback open" }); continue; }
@@ -206,7 +218,7 @@ export default async () => {
         await settle(row, null, ev, ev === "auto_release");
       }
       done.push(c.id);
-    } catch (e) { failed.push({ id: c.id, why: e.message }); console.error("auto-release failed for", c.id, e.message); }
+    } catch (e) { failed.push({ id: c.id, why: e.message }); console.error("auto-release failed for", c.id, e.message); stoppedLater(c, c.status === "delivered" ? "automatic payout" : "settlement", e); }
   }
   // milestones: submitted with the review window over, or approved by the client but never paid out (provider trouble).
   // Only those of protected Orders that can still pay out: a milestone of an Order paid directly is approved and never
@@ -239,7 +251,7 @@ export default async () => {
   // (a part the client approved is tried after the others also when its freelancer is banned: its payout may be at Stripe
   // already, its answer lost, and is then counted; no new payout is made while the ban lasts. Check of 7 November)
   await sortOut(msOwed.sort(byTime), msEditor, msHold, aside, msInto, true, msNote);
-  for (const m of batch(msInto)) {
+  for (const m of inTurn(msInto, BATCH)) {
     if (over("parts")) { waiting++; continue; }
     try {
       let c = await db.contract(m.order_id);
@@ -260,7 +272,7 @@ export default async () => {
       }
       await releaseMilestone(c, m, null, m.status === "approved" ? "approve" : "auto_release", true);   // (Stripe was asked just above)
       done.push(m.id);
-    } catch (e) { failed.push({ id: m.id, why: e.message }); console.error("milestone auto-release failed for", m.id, e.message); }
+    } catch (e) { failed.push({ id: m.id, why: e.message }); console.error("milestone auto-release failed for", m.id, e.message); stoppedLater({ id: m.order_id }, `milestone ${m.id}`, e); }
   }
   // The three chargeback lists below are each read in a fixed order, and worked the one that failed least first; one that has
   // failed for a day is tried after 1, 2, 4, 8 and 16 hours, then daily (retryOrder). Before, each took any 20 Orders, so 20
@@ -388,6 +400,12 @@ export default async () => {
     if (over("notes")) { waiting++; continue; }
     await waits(n.c, n.what, n.why);
   }
+  for (const s of stopped) {
+    if (over("notes")) { waiting++; continue; }
+    await payoutStopped(s.c, s.what, s.e).catch(e => console.error("payout note not saved", s.c.id, e && e.message));
+  }
+  // and the notes "could not find out" where no payout waits for that answer any more
+  await unaskedOver(() => over("notes")).catch(e => console.error("old payout notes not removed", e && e.message));
   // One line in the log when something failed or was left for the next hour (its time was up): Netlify keeps nothing a
   // scheduled function sends back, so the answer below was read by nobody, and payouts put off hour after hour showed
   // nowhere (check of 18 November 2026). A payout that waits for its freelancer (banned, Stripe setup not finished) is no
