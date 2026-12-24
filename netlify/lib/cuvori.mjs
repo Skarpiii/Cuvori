@@ -2104,19 +2104,21 @@ async function stepStopped(c, what, e) {
 // the same way, once the client has paid and the payout goes through.
 // why "unasked": Stripe (or the database) did not say whether the Order's payment has a chargeback or a refund, so nothing is
 // paid out (unheardCounted; check of 24 December 2026: a question refused every time, a restricted key without the permission,
-// kept the payout waiting for good with only a line in the Netlify log). Its note goes as soon as the question is answered
-// (payoutAsked).
+// kept the payout waiting for good with only a line in the Netlify log). Its note goes as soon as the question is answered,
+// whatever the answer (unheardCounted), and is written only while the payout still waits for that, by the Order as it is now:
+// the notes are written at the end of the run, and the Order may have closed since, or its chargeback or inquiry been recorded
+// (second check of 24 December 2026: 446 of 3,996 single failures left a note that was not true, 334 of them for good, on a
+// closed Order).
 export async function payoutWaits(c, what, why) {
   const e = why === "unasked" ? fail(UNASKED, 409, "provider_down") : why === "banned" ? fail(BANNED, 409, "under_review") : why === "increase_unpaid" ? fail(INCREASE_UNPAID, 409, "topup_unpaid") : fail(NOT_READY, 409, "freelancer_not_ready");
   console.error("automatic payout waits", what, "order", c && c.id, why);
   if (c && typeof c.money_error === "string" && hasNote(c.money_error, n => n === stepText(what, e.message))) return;
+  if (why === "unasked") { const x = await db.contract(c.id); if (!x || chargebackOpen(x) || inquiryOpen(x) || !["funded", "delivered", "releasing"].includes(x.status)) return; }
   await stepStopped(c, what, e);
 }
-// The question about the Order's payment is answered now: the note saying it was not goes (the Order as it is then)
-export async function payoutAsked(c, what) {
-  const own = (n) => n === stepText(what, UNASKED);
-  return hasNote(c.money_error, own) ? (await putNote(c.id, n => dropNote(n, own))) || c : c;
-}
+// "Stripe was not asked", under any step's heading; and whether an Order's note says it (the hourly run tries such an Order last)
+const isUnasked = (n) => n.startsWith(STEP_NOTE + " (") && n.endsWith(UNASKED);
+export const unaskedNote = (note) => hasNote(note, isUnasked);
 // head: this step's own heading, or STEP_NOTE + " (" for every stopped step's note. Only while the note still reads
 // what this step read: a note written since stays.
 async function stepDone(c, head) {
@@ -3352,7 +3354,9 @@ export async function unheardCounted(c0) {
     console.error("found at Stripe before a payout, no notice of it had reached Cuvori", c0.id, found.join("; "));
     await putNote(c0.id, n => addNote(n, `found at Stripe when the payout was due, before any notice of it reached Cuvori: ${found.join("; ")}. Check in Stripe → Workbench → Webhooks that Cuvori's destination is switched on and has the nine events of SETUP.md, Part 5, step 4`));
   }
-  return (await db.contract(c0.id)) || c0;
+  // (answered: a note that says it was not goes, whichever step wrote it)
+  const c = (await db.contract(c0.id)) || c0;
+  return unaskedNote(c.money_error) ? (await putNote(c.id, n => dropNote(n, isUnasked))) || c : c;
 }
 // Asked by a step that moves the Order's money, before it takes the Order's lock: null when Stripe answered (what was found is on
 // the Order now, and the step reads it under the lock), otherwise why not: the step then makes no new payout (releaseToEditor)
