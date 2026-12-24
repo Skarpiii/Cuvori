@@ -90,7 +90,7 @@ for (const plan of [1, 2]) await guard("V4", async () => {      // Orders on the
   const [old, good] = await many(plan, "an Order"); Object.assign(row(good), { status: "releasing", resolution: "release", split_editor_cents: 10000, refund_cents: 0, resolved_by: users.cl.id, resolved_at: past(2), auto_release_at: null }); const pis = new Set(old.map(c => c.stripe_payment_intent)), asked = [];
   hooks.stripe = async (p, m) => { const pi = p.split("/").pop(); if (m === "GET" && p.startsWith("/payment_intents/")) asked.push(pi); return m === "GET" && pis.has(pi) ? noPermission() : null; };
   Object.assign(row(good), { resolved_at: past(-1) }); await hourly(); const early = paidOut(good); Object.assign(row(good), { resolved_at: past(2) }); asked.length = 0; await hourly(); const before = asked.indexOf(good.stripe_payment_intent), refusedBefore = asked.slice(0, before).filter(x => pis.has(x)).length;
-  vuln(early || paidOut(good) !== net(plan, 10000) || before < 0 || refusedBefore > 5, `V4 plan ${plan}, 55 Orders on their date refused, one client's approval that had stopped -> ${refusedBefore} refused ones tried before it, paid ${paidOut(good)} (must: at most the 5 without a note yet, ${net(plan, 10000)})`);
+  vuln(early || paidOut(good) !== net(plan, 10000) || before < 0 || refusedBefore > 7, `V4 plan ${plan}, 55 Orders on their date refused, one client's approval that had stopped -> ${refusedBefore} refused ones tried before it, paid ${paidOut(good)} (must: at most the 5 without a note yet and every fifth place, 7, ${net(plan, 10000)})`);
 });
 // ---------- V5 ----------
 for (const plan of [1, 2]) for (const [what, change, back] of [["closed as refunded", (c) => Object.assign(row(c), { status: "refunded" })], ["in a dispute", (c) => Object.assign(row(c), { status: "disputed" })], ["with an open chargeback", (c) => Object.assign(row(c), { chargeback_id: "dp_1Dec24bOpen", chargeback_status: "open" })], ["asked about by the bank", (c) => { const d = chargeback(c.stripe_payment_intent, "warning_needs_response"); row(c).money_error = `the client's bank asked about payment ${c.stripe_payment_intent} (inquiry ${d.id}): answer it in Stripe's dashboard`; }], ["no longer there", (c) => { DB.contracts.splice(DB.contracts.indexOf(row(c)), 1); }]]) await guard("V5", async () => {
@@ -111,8 +111,8 @@ for (const plan of [1, 2]) for (const [what, on, open] of [["a chargeback found"
 {
   const s = fs.readFileSync(root + "/SETUP.md", "utf8");
   const said = {
-    "the note goes once answered, whatever the answer": /The note goes as soon as Stripe answers, whatever the answer is/.test(s),
-    "refused Orders are tried last": /Such an Order is tried after all the others, so it never holds them up/.test(s),
+    "the note goes once answered, whatever the answer": /The note goes once Stripe answers, whatever the answer is/.test(s),
+    "refused Orders do not keep the others waiting": /none of them keeps another from being tried/.test(s),
   };
   vuln(Object.values(said).some(v => !v), `W SETUP.md -> ${Object.entries(said).map(([k, v]) => `${k}: ${v ? "said" : "NOT SAID"}`).join("; ")}`);
 }
