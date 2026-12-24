@@ -2105,20 +2105,61 @@ async function stepStopped(c, what, e) {
 // why "unasked": Stripe (or the database) did not say whether the Order's payment has a chargeback or a refund, so nothing is
 // paid out (unheardCounted; check of 24 December 2026: a question refused every time, a restricted key without the permission,
 // kept the payout waiting for good with only a line in the Netlify log). Its note goes as soon as the question is answered,
-// whatever the answer (unheardCounted), and is written only while the payout still waits for that, by the Order as it is now:
-// the notes are written at the end of the run, and the Order may have closed since, or its chargeback or inquiry been recorded
-// (second check of 24 December 2026: 446 of 3,996 single failures left a note that was not true, 334 of them for good, on a
-// closed Order).
+// whatever the answer (unheardCounted), and is written only while a payout still waits for that, by the Order as it is now
+// (answerAwaited): the notes are written at the end of the run, and the Order may have closed since, or its chargeback or
+// inquiry been recorded (second check of 24 December 2026: 446 of 3,996 single failures left a note that was not true, 334 of
+// them for good, on a closed Order). When no payout waits for it any more, the hourly run takes it away (unaskedOver).
 export async function payoutWaits(c, what, why) {
   const e = why === "unasked" ? fail(UNASKED, 409, "provider_down") : why === "banned" ? fail(BANNED, 409, "under_review") : why === "increase_unpaid" ? fail(INCREASE_UNPAID, 409, "topup_unpaid") : fail(NOT_READY, 409, "freelancer_not_ready");
   console.error("automatic payout waits", what, "order", c && c.id, why);
   if (c && typeof c.money_error === "string" && hasNote(c.money_error, n => n === stepText(what, e.message))) return;
-  if (why === "unasked") { const x = await db.contract(c.id); if (!x || chargebackOpen(x) || inquiryOpen(x) || !["funded", "delivered", "releasing"].includes(x.status)) return; }
+  if (why === "unasked" && !(await answerAwaited(await db.contract(c.id)))) return;
   await stepStopped(c, what, e);
 }
-// "Stripe was not asked", under any step's heading; and whether an Order's note says it (the hourly run tries such an Order last)
+// Whether one of the Order's payouts is held up now by a step the hourly run could not make: what a person decided or approved
+// (also while the bank asks about the payment), or a payout on a date gone by (not while the bank asks); none while a
+// chargeback is open. openParts: the Order's parts that may be due, when they are read already.
+const OPEN_PARTS = "status=in.(submitted,approved)&transfer_ref=is.null&select=id,order_id,status,auto_release_at";
+async function answerAwaited(c, openParts = null) {
+  if (!c || chargebackOpen(c)) return false;
+  const onDate = !inquiryOpen(c), gone = (t) => !!t && Date.parse(t) <= Date.now();
+  if (c.status === "resolving" || (c.status === "releasing" && (c.resolved_by || onDate)) || (c.status === "delivered" && onDate && gone(c.auto_release_at))) return true;
+  if (!c.has_milestones || !["funded", "delivered"].includes(c.status)) return false;
+  return (openParts || (await db.select("order_milestones", `order_id=eq.${c.id}&${OPEN_PARTS}`)) || []).some(m => m.status === "approved" || (onDate && gone(m.auto_release_at)));
+}
+// The notes "Cuvori could not find out …" on Orders where no payout waits for that answer now: a chargeback or the bank's
+// inquiry came in by Stripe's own notice, the client sent the work back or opened a dispute, the Order closed. Taken away by
+// the hourly run (third check of 24 December 2026: they stayed until Stripe was asked again, beside the chargeback they said
+// could not be found). Page by page, until its time is up; parts are read for 25 Orders at once (an answer holds at most
+// what Supabase's "Max rows" allows, and a part left out would look like none is due).
+export async function unaskedOver(timeUp = () => false) {
+  const says = encodeURIComponent(UNASKED.split(",")[0]), seen = new Set();
+  for (let from = 0; !timeUp();) {
+    const page = (await db.select("contracts", `money_error=like.*${says}*&select=*&order=id.asc&limit=100&offset=${from}`)) || [];
+    const rows = page.filter(c => !seen.has(c.id) && seen.add(c.id));
+    if (!rows.length) return;
+    const noted = rows.filter(c => unaskedNote(c.money_error)), parts = new Map();
+    const withParts = noted.filter(c => c.has_milestones && ["funded", "delivered"].includes(c.status) && !chargebackOpen(c)).map(c => c.id);
+    for (let i = 0; i < withParts.length; i += 25)
+      for (const m of (await db.select("order_milestones", `order_id=in.(${withParts.slice(i, i + 25).join(",")})&${OPEN_PARTS}`)) || []) parts.set(m.order_id, [...(parts.get(m.order_id) || []), m]);
+    from += page.length;
+    for (const c of noted) if (!(await answerAwaited(c, parts.get(c.id) || [])) && !timeUp()) { const u = await putNote(c.id, n => dropNote(n, isUnasked)); if (u && !unaskedNote(u.money_error)) from--; }   // (it leaves the list, so the next page starts one earlier)
+  }
+}
+// A payout the hourly run tried and that failed before its own step could say why: Stripe refused to say how the Order's
+// payment page or its earlier transfers stand, say (third check of 24 December 2026: it waited hour after hour with only a
+// line in the Netlify log). Said on the Order like any stopped step, while that payout still waits, once: a stopped step's or
+// a Stripe check's note already there stays as it is. A 409 is no failure: the Order was changed by someone at that moment.
+export async function payoutStopped(c, what, e) {
+  if (e && e.status === 409) return;
+  const x = await db.contract(c.id);
+  if (!stoppedNote(x && x.money_error) && await answerAwaited(x)) await stepStopped(x, what, e);
+}
+// "Stripe was not asked", under any step's heading; and whether an Order's note says that, or that any step of it stopped or
+// its freelancer's account could not be checked (such an Order takes turns with the others like it: inTurn, hourly run)
 const isUnasked = (n) => n.startsWith(STEP_NOTE + " (") && n.endsWith(UNASKED);
-export const unaskedNote = (note) => hasNote(note, isUnasked);
+const unaskedNote = (note) => hasNote(note, isUnasked);
+export const stoppedNote = (note) => hasNote(note, n => isStepNote(n) || isCheckNote(n));
 // head: this step's own heading, or STEP_NOTE + " (" for every stopped step's note. Only while the note still reads
 // what this step read: a note written since stays.
 async function stepDone(c, head) {
