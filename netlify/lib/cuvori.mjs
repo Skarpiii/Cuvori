@@ -324,6 +324,8 @@ const BANNED = "This freelancer cannot receive payments";
 // an Order handed in whose price increase both sides accepted is not paid in yet: its automatic payout waits (paid out now,
 // the Order would close and the increase be dropped for good). Only an Order from before v56: since v56 an Order handed in
 // whose price goes up is back to being worked on. (check of 25 November 2026: it waited in silence, past its payout date)
+// (at most 230 characters: with a part's heading the whole note then fits the 300 a stopped step's note may have, stepText)
+const UNASKED = "Cuvori could not find out whether this payment has a chargeback or a refund, so the payout waits. If this stays: a restricted Stripe key (rk_) needs read access to Payment Intents, Charges and Disputes; else see the Netlify log.";
 const INCREASE_UNPAID = "The price increase both sides accepted is not paid in yet: the automatic payout waits until the client pays it, or Cuvori decides the Order.";
 // a payout from money held apart whose earlier try Stripe has not confirmed yet (its answer was lost): nothing is paid until
 // Stripe shows what that try did
@@ -2027,7 +2029,7 @@ function checkNote(e) {
 // and its full text goes to the Netlify log under the ref the note gives — the ref the person is shown too.
 function failNote(e, step) {
   const own = e && (e.expose || (e.constructor === Error && !e.stripe && !e.network && !e.outcomeUnknown && !e.db));
-  if (own) return String(e.message);
+  if (own) return String(e.note || e.message);                    // (note: said to the owner on the Order; the person reads the message)
   const ref = e && typeof e.ref === "string" && /^[0-9a-f]{8}$/.test(e.ref) ? e.ref : crypto.randomUUID().slice(0, 8);
   try { e.ref = ref; } catch {}
   console.error("money step failed", ref, step, e && e.stack || e);
@@ -2100,11 +2102,20 @@ async function stepStopped(c, what, e) {
 // why "increase_unpaid": an Order handed in whose accepted price increase is not paid in (INCREASE_UNPAID; check of
 // 25 November 2026), with the code the client's own approval gets then ("topup_unpaid", stripe-release.mjs); its note goes
 // the same way, once the client has paid and the payout goes through.
+// why "unasked": Stripe (or the database) did not say whether the Order's payment has a chargeback or a refund, so nothing is
+// paid out (unheardCounted; check of 24 December 2026: a question refused every time, a restricted key without the permission,
+// kept the payout waiting for good with only a line in the Netlify log). Its note goes as soon as the question is answered
+// (payoutAsked).
 export async function payoutWaits(c, what, why) {
-  const e = why === "banned" ? fail(BANNED, 409, "under_review") : why === "increase_unpaid" ? fail(INCREASE_UNPAID, 409, "topup_unpaid") : fail(NOT_READY, 409, "freelancer_not_ready");
+  const e = why === "unasked" ? fail(UNASKED, 409, "provider_down") : why === "banned" ? fail(BANNED, 409, "under_review") : why === "increase_unpaid" ? fail(INCREASE_UNPAID, 409, "topup_unpaid") : fail(NOT_READY, 409, "freelancer_not_ready");
   console.error("automatic payout waits", what, "order", c && c.id, why);
   if (c && typeof c.money_error === "string" && hasNote(c.money_error, n => n === stepText(what, e.message))) return;
   await stepStopped(c, what, e);
+}
+// The question about the Order's payment is answered now: the note saying it was not goes (the Order as it is then)
+export async function payoutAsked(c, what) {
+  const own = (n) => n === stepText(what, UNASKED);
+  return hasNote(c.money_error, own) ? (await putNote(c.id, n => dropNote(n, own))) || c : c;
 }
 // head: this step's own heading, or STEP_NOTE + " (" for every stopped step's note. Only while the note still reads
 // what this step read: a note written since stays.
@@ -2501,7 +2512,8 @@ export async function releaseToEditor(c, editorCents, milestoneId = null, purpos
   // Stripe made already is counted above whatever the question got). Not answered: this step stops like one Stripe did not
   // answer, what the person decided stays recorded, and the next try asks again. The re-payment after a won chargeback
   // never says so: it is paid in any case, from Cuvori's own money if need be (the owner's decision of 12 November)
-  if (opts.unasked) throw fail(PROVIDER_DOWN, 503, "provider_down");
+  // (the Order's note says what is wrong, UNASKED; the person reads that the provider did not answer)
+  if (opts.unasked) throw Object.assign(fail(PROVIDER_DOWN, 503, "provider_down"), { note: UNASKED });
   // Existing transfers above still need reconciliation; a ban blocks new transfers.
   if (await isBanned(c.editor)) throw fail(BANNED, 409, "under_review");
   const acct = await payoutAccount(c.editor);
