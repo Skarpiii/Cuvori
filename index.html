@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-msf1n3/iUG58f3VkqxM7wZVJNke9KhZI1tUIaMdwiHE=' 'sha256-0Id2hZrLDCZqNkMb8gwOoGuJY1uMw7gRozmbxYyrVsw=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://main--cuvori.netlify.app https://cuvori.netlify.app https://tnxujwlfatcvxzevllfr.supabase.co wss://tnxujwlfatcvxzevllfr.supabase.co; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-msf1n3/iUG58f3VkqxM7wZVJNke9KhZI1tUIaMdwiHE=' 'sha256-DQHfHxxdTF0o+kFqOQ1UZBH8CXDMjMLFfDpRpPAGx9s=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://main--cuvori.netlify.app https://cuvori.netlify.app https://tnxujwlfatcvxzevllfr.supabase.co wss://tnxujwlfatcvxzevllfr.supabase.co; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="Cuvori — commission-free marketplace for editors, videographers and photographers." />
@@ -7955,11 +7955,12 @@
     const actions=[]; let hint="", moneyHtml="", extra="";
     // what the money note means for this person: given by the database since v56 (money_note: the note itself is the admin's)
     const noteKind=typeof o.money_note==="string"?(["","not_ready","settling","other"].includes(o.money_note)?o.money_note:"other"):oNoteKind(o.money_error);
-    // a payout on a date gone by that waits (Cuvori has to check it, or the freelancer's Stripe setup is not finished), or a
-    // chargeback open: the "released automatically on …" of the Order or the part is not said, it is not true any more
-    // (check of 24 December 2026: both sides read it with a date gone by, and nothing said why the money had not come)
-    const gone=(d)=>!!d&&Date.parse(d)<=Date.now(), cbOpen=o.chargeback_status==="open";
-    const dateHeld=(d)=>cbOpen||(gone(d)&&(noteKind==="other"||noteKind==="not_ready"));
+    // a payout on a date gone by that waits (its Order's note says so, or it has not come three hours on: the hourly job makes no
+    // automatic payout while Stripe's notices do not reach Cuvori, and no Order's note says that), or a chargeback open: the
+    // "released automatically on …" of the Order or the part is not said, it is not true any more (checks of 24 and 25 December
+    // 2026: both sides read it with a date gone by, and nothing said why the money had not come)
+    const gone=(d,h=0)=>!!d&&Date.parse(d)<=Date.now()-h*3600e3, cbOpen=o.chargeback_status==="open";
+    const dateHeld=(d)=>cbOpen||gone(d,3)||(gone(d)&&!!noteKind);
     const act=(key,cls,label,fn)=>actions.push([key,cls,label,fn]);
     const rpc=(a,note,link,ver)=>async()=>{ const { data, error } = await sb.rpc("order_action",{ p_order:o.id, p_action:a, p_note:note||null, p_link:link||null, ...(ver===undefined?{}:{p_version:ver}) }); if(error&&/pricing_changed/.test(String(error.message||""))){ toast(t("o_acceptChanged")); loadPrices(); again(); return false; } if(!error&&data==="order_changed"){ toast(t("o_acceptChanged")); loadPrices(); again(); return false; } if(!error&&data==="bad_price"&&a==="accept"){ await loadPricesBrief(); } if(!error&&data==="rules_not_accepted"&&a==="accept"){ toast(t("err_rulesNotAccepted")); if(!rulesAccepted()) rulesModal(); return false; } if(!error&&data==="bad_price"&&a==="accept"&&PRICES.minCents>MIN_ORDER_CENTS){ toast(fill(t("o_minPrice"),{amt:oMoney(PRICES.minCents,cur)})); return false; } if(!error&&data==="bad_price"&&a==="accept"){ toast(t("o_minPriceUnknown")); return false; }   /* the minimum is not known right now (the database could not be reached): never "between 0 and 1,000,000" */ if(error||data!=="ok"){ toast(errText(error,data)); return false; } return true; };
     const again=()=>{ openOrder(o.id); refreshOrdersPage(); };
@@ -8056,8 +8057,10 @@
       }
       if(o.status==="disputed"){ extra=`<div class="notice" style="margin-top:12px"><strong>${t("es_disputeBy")} ${escapeHtml(o.dispute_by===o.editor?flName:clName)}</strong><div style="white-space:pre-wrap;margin-top:4px">${escapeHtml(o.dispute_reason||"")}</div></div>`; hint=t("es_disputeHint"); }
       if(o.status==="releasing"||o.status==="resolving") hint=noteKind==="settling"?t("es_settling"):noteKind==="other"?t("es_moneyCheck"):noteKind?"":t("es_processing");
-      // an automatic payout (its date gone by), or a part's (approved, or its date gone by), that Cuvori has to check: said to both too
-      if(noteKind==="other"&&!cbOpen&&((o.status==="delivered"&&!topup&&gone(o.auto_release_at))||(["funded","delivered"].includes(o.status)&&ms.some(m=>m.status==="approved"||(m.status==="submitted"&&gone(m.auto_release_at)))))) hint=t("es_moneyCheck");
+      // an automatic payout (its date gone by), or a part's (approved, or its date gone by), that waits: said to both too, for
+      // Cuvori to check it, or for the card money to settle; with no note once it is three hours late
+      const waits=(h)=>(o.status==="delivered"&&!topup&&gone(o.auto_release_at,h))||(["funded","delivered"].includes(o.status)&&ms.some(m=>(m.status==="approved"&&!h)||(m.status==="submitted"&&gone(m.auto_release_at,h))));
+      if(!cbOpen&&(noteKind==="other"||noteKind==="settling"?waits(0):!noteKind&&waits(3))) hint=t(noteKind==="settling"?"es_settling":"es_moneyCheck");
       // a payout waits for the freelancer's Stripe setup (the Order's own, a part's, or the automatic one): said to both,
       // and the freelancer gets the button to it; their "released to you automatically by …" waits for it too
       if(noteKind==="not_ready"&&["funded","delivered","releasing","resolving"].includes(o.status)){
