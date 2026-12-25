@@ -2140,8 +2140,8 @@ const payoutPending = async (c, what) => stillWaits(c, withParts(c) ? (await db.
 // ("Money step stopped (automatic payout): …", "(milestone <id>): …"), and "Cuvori could not find out …" under any heading. The
 // client sent the work back or opened a dispute, a chargeback or the bank's inquiry came in, the Order closed (third check of
 // 24 December 2026: "could not find out" stayed beside the chargeback it said could not be found; check of 25 December 2026:
-// the other ones stayed, an Order under "Needs a hand" with nothing left to do). What a person decided or approved keeps its
-// note until it goes through, and other notes are never touched. Page by page, until its time is up; parts are read for 25
+// the other ones stayed, an Order under "Needs a hand" with nothing left to do). What a person decided or approved for the whole
+// Order keeps its note until it goes through, and other notes are never touched. Page by page, until its time is up; parts are read for 25
 // Orders at once (an answer holds at most what Supabase's "Max rows" allows, and a part left out would look like none is due).
 export async function oldNotesGone(timeUp = () => false) {
   const says = STEP_NOTE + " (", seen = new Set(), ofPayout = (n) => isUnasked(n) || PART_HEAD.test(n) || n.startsWith(stepHead("automatic payout"));
@@ -2161,6 +2161,31 @@ export async function oldNotesGone(timeUp = () => false) {
     }
   }
 }
+// Where the hourly run's round of the payouts that stopped stands (inTurn, stripe-auto-release.mjs), kept from run to run: at:
+// the id the round came to last; n: how many places were given, 0 to 9. Not readable from the database: from any place, so
+// nobody is left out; never saved yet, or not a place: from the start. kind: "orders" or "parts".
+const TURN = "sweep:hourly_";
+export async function hourlyTurn(kind) {
+  let v = null;
+  try { const r = await db.one("money_keys", `scope=eq.${q(TURN + kind)}&select=key`); try { v = r && JSON.parse(r.key); } catch { v = null; } }
+  catch (e) { console.error("where the hourly round stands could not be read", kind, e && e.message); return { at: crypto.randomUUID(), n: crypto.randomInt(10) }; }
+  return v && (v.at === "" || isUuid(v.at)) && Number.isInteger(v.n) && v.n >= 0 && v.n <= 9 ? { at: v.at, n: v.n } : { at: "", n: 0 };
+}
+export async function hourlyTurnSave(kind, { at, n }) {
+  const scope = TURN + kind, key = JSON.stringify({ at, n });
+  const rows = await db.update("money_keys", `scope=eq.${q(scope)}`, { key });
+  if (!rows || !rows.length) await db.insert("money_keys", { scope, key }).catch(async (e) => { if (!e || e.status !== 409) throw e; await db.update("money_keys", `scope=eq.${q(scope)}`, { key }); });
+}
+// Whether Stripe has made the payout of a step that started (the whole Order's of this attempt, or the part's), all of it: its
+// answer was lost, and only the books don't show it. The hourly run then lets the step count it also while no new payout may
+// be made (the bank asks about the payment, Stripe's notices are missing): settle and releaseMilestone with NOT_NOW, which
+// count what is there and make nothing new (second check of 25 December 2026: it was counted only once that was over)
+export async function paidAtStripe(c, part = null) {
+  const at = String(c.resolved_at || "");
+  const own = (await transfersOf(c)).filter(t => !t.reversed && (t.metadata.purpose || "release") === "release" && (t.metadata.milestone_id || "") === (part || "") && (part || (at && t.metadata.attempt === at)));
+  return own.length > 0 && own.every(t => payoutWhole(own, t));
+}
+export const NOT_NOW = Object.assign(new Error("no new payout now"), { note: "This payout waits: the client's bank asked about the payment, or Stripe's notices do not reach Cuvori." });
 // A payout the hourly run tried and that failed before its own step could say why: Stripe refused to say how the Order's
 // payment page or its earlier transfers stand, say (third check of 24 December 2026: it waited hour after hour with only a
 // line in the Netlify log). Said on the Order like any stopped step, while that payout still waits, once: a stopped step's or
@@ -2574,7 +2599,8 @@ export async function releaseToEditor(c, editorCents, milestoneId = null, purpos
   // answer, what the person decided stays recorded, and the next try asks again. The re-payment after a won chargeback
   // never says so: it is paid in any case, from Cuvori's own money if need be (the owner's decision of 12 November)
   // (the Order's note says what is wrong, UNASKED; the person reads that the provider did not answer)
-  if (opts.unasked) throw Object.assign(fail(PROVIDER_DOWN, 503, "provider_down"), { note: UNASKED });
+  // (NOT_NOW: only what Stripe made already may be counted, see paidAtStripe)
+  if (opts.unasked) throw Object.assign(fail(PROVIDER_DOWN, 503, "provider_down"), { note: opts.unasked === NOT_NOW ? NOT_NOW.note : UNASKED });
   // Existing transfers above still need reconciliation; a ban blocks new transfers.
   if (await isBanned(c.editor)) throw fail(BANNED, 409, "under_review");
   const acct = await payoutAccount(c.editor);
@@ -3047,7 +3073,7 @@ export async function decisionRecorded(c) {
 // a date. Not answered: nothing new is paid to the freelancer; a cancellation or a "money back" decision never waits for
 // it (Stripe itself never gives back more than a payment brought in); the two halves of a split wait together.
 export async function settle(c0, actor, ev, asked = false) {
-  const unasked = asked ? null : await askedFirst(c0);
+  const unasked = asked === true ? null : asked || await askedFirst(c0);
   const unlock = await lockOrder(c0.id);
   try { return await settleLocked(c0, actor, ev, unasked); }
   catch (e) { if (refusedForGood(e)) await refusedAtSettlement(c0, e).catch(x => console.error("note of a refused settlement", c0.id, x && x.message)); throw e; }
@@ -3766,7 +3792,7 @@ async function settleLockedV2(c, actor, ev, unasked = null) {
 export async function releaseMilestone(c0, m, actor, ev, asked = false) {
   if (!m || m.order_id !== c0.id) throw fail("Milestone does not belong to this order", 409, "milestone_changed");
   if (!["submitted", "approved"].includes(m.status)) throw fail("This milestone is not waiting for approval", 409, "milestone_changed");
-  const unasked = asked ? null : await askedFirst(c0);
+  const unasked = asked === true ? null : asked || await askedFirst(c0);
   const unlock = await lockOrder(c0.id);
   try { return await releaseMilestoneLocked(c0, m, actor, ev, unasked); } finally { await unlock(); }
 }
