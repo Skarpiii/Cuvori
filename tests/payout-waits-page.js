@@ -3,6 +3,9 @@
 // part, both read "the money is released automatically on <a date gone by>", and nothing said why it had not come. Now they read
 // that Cuvori has to check it, and no date gone by; nothing changes while the date is ahead, when no note says a payout waits, or for
 // another note that does not hold up a payout; and while a chargeback is open no date is promised at all.
+// Check of 25 December 2026 (update 92 on GitHub): a payout three hours late with no note on its Order (Stripe's notices not reaching
+// Cuvori hold up every automatic payout, and only the admin page said so) reads the same; one that waits for its card money to settle
+// says that, also for a part and an Order handed in.
 // Run: node tests/payout-waits-page.js   (TARGET=<folder> checks another copy)
 const { chromium } = require('playwright'); const fs=require('fs'), path=require('path');
 const log=[]; const ok=(c,m)=>log.push((c?'PASS ':'FAIL ')+m);
@@ -17,7 +20,7 @@ const step=(what,text)=>`Money step stopped (${what}): ${text}`;
 // a text of the page's main table (en, de, ru, lt, es, pl, uk, in that order)
 const pageText=(key,l)=>([...html.matchAll(new RegExp(`\\b${key}:"([^"]*)"`,'g'))].map(m=>m[1]))[LANGS.indexOf(l)]||'\u0000missing '+key;
 
-const UNASKED=said('UNASKED');
+const UNASKED=said('UNASKED'), HOUR=1/24;
 
 (async () => {
   const TM=moneyTexts();
@@ -37,13 +40,20 @@ const UNASKED=said('UNASKED');
     const DAY=86400000, at=(d)=>new Date(Date.now()+d*DAY).toISOString(), gone=at(-3), ahead=at(5);
     const auto=(s)=>step('automatic payout',s), partNote=(s)=>step('milestone 00000000-0000-4000-8000-000000000001',s), REFUND='Refund of 5.00 EUR made outside Cuvori on payment pi_x; the order holds 5.00 less than before';
     const D=(d,more={})=>({delivered_at:at(-10), auto_release_at:d, delivery_url:'https://example.com/final', ...more}), P=(status,d)=>({part:{status, auto_release_at:d||null, submitted_at:status==='pending'?null:at(-9)}});
-    // [name, status, the Order's note, the rest, Cuvori has to check it, a date is promised, its own Stripe setup hint]
+    // [name, status, the Order's note, the rest, Cuvori has to check it, a date is promised, its own Stripe setup hint, still settling]
     const CASES=[
       ['handed in, Stripe did not answer','delivered',auto(UNASKED),D(gone),1,0],
       ['handed in, freelancer banned','delivered',auto(BANNED),D(gone),1,0],
       ['handed in, meaning only','delivered',undefined,D(gone,{money_note:'other'}),1,0],
       ['handed in, Stripe setup not finished','delivered',auto(NOT_READY),D(gone),0,0,1],
-      ['handed in, date just gone by, no note','delivered',null,D(gone),0,1],
+      ['handed in, two hours late, no note','delivered',null,D(at(-2*HOUR)),0,1],
+      ['handed in, an hour late, a note','delivered',auto(UNASKED),D(at(-HOUR)),1,0],
+      ['handed in, an hour late, Stripe setup not finished','delivered',auto(NOT_READY),D(at(-HOUR)),0,0,1],
+      ['part, an hour late, a note','funded',partNote(UNASKED),P('submitted',at(-HOUR)),1,0],
+      ['handed in, four hours late, no note','delivered',null,D(at(-4*HOUR)),1,0],
+      ['handed in, three days late, no note','delivered',null,D(gone),1,0],
+      ['handed in, card money settling','delivered',auto(SETTLING),D(gone),0,0,0,1],
+      ['handed in, card money settling, date ahead','delivered',step('settlement',SETTLING),D(ahead),0,1],
       ['handed in, date ahead, another note','delivered',REFUND,D(ahead),0,1],
       ['handed in, date ahead, chargeback open','delivered',null,D(ahead,{chargeback_status:'open',chargeback_id:'du_x',chargeback_cents:10000}),0,0],
       ['handed in, date gone by, chargeback open, a note','delivered',auto(UNASKED),D(gone,{chargeback_status:'open',chargeback_id:'du_x',chargeback_cents:10000}),0,0],
@@ -51,7 +61,11 @@ const UNASKED=said('UNASKED');
       ['part approved, Stripe did not answer','funded',partNote(UNASKED),P('approved'),1,0],
       ['part on its date, Stripe did not answer','funded',partNote(UNASKED),P('submitted',gone),1,0],
       ['part on its date, Stripe setup not finished','funded',partNote(NOT_READY),P('submitted',gone),0,0,1],
-      ['part, date just gone by, no note','funded',null,P('submitted',gone),0,1],
+      ['part, two hours late, no note','funded',null,P('submitted',at(-2*HOUR)),0,1],
+      ['part, four hours late, no note','funded',null,P('submitted',at(-4*HOUR)),1,0],
+      ['part approved, card money settling','funded',partNote(SETTLING),P('approved'),0,0,0,1],
+      ['part approved, no note','funded',null,P('approved'),0,0],
+      ['part not handed in, no note','funded',null,P('pending'),0,0],
       ['part, date ahead, another note','funded',REFUND,P('submitted',ahead),0,1],
       ['part, date ahead, chargeback open','funded',null,{...P('submitted',ahead),chargeback_status:'open',chargeback_id:'du_x',chargeback_cents:10000},0,0],
       ['part not handed in, another note','funded',REFUND,P('pending'),0,0],
@@ -71,8 +85,8 @@ const UNASKED=said('UNASKED');
     const promises=(txt,l='en')=>['es_autoRelease','es_editorDeliveredHint'].some(k=>txt.includes((T(l,k)||pageText(k,l)).split('{d}')[0]));
     for(const [side,email] of [['freelancer','bo@test.com'],['client','ana@test.com']]){
       if(side==='client'){ await signOut(); await signIn(email); }
-      for(const [name,,,,check,date,setup] of CASES){ const x=await open(name), c=has(x,'es_moneyCheck'), d=promises(x), s=has(x,side==='freelancer'?'es_flNotReadyHint':'es_clNotReadyHint');
-        ok(x&&c===!!check&&d===!!date&&s===!!setup,`${side}, ${name}: Cuvori has to check it ${c?'said':'not said'} (must: ${check?'said':'not said'}), an automatic date ${d?'promised':'not promised'} (must: ${date?'promised':'not promised'})${setup?`, the Stripe setup ${s?'said':'NOT SAID'}`:s?', THE STRIPE SETUP SAID':''}`); }
+      for(const [name,,,,check,date,setup,settle] of CASES){ const x=await open(name), c=has(x,'es_moneyCheck'), d=promises(x), s=has(x,side==='freelancer'?'es_flNotReadyHint':'es_clNotReadyHint'), w=x.includes(T('en','es_settling')||pageText('es_settling','en'));
+        ok(x&&c===!!check&&d===!!date&&s===!!setup&&w===!!settle,`${side}, ${name}: Cuvori has to check it ${c?'said':'not said'} (must: ${check?'said':'not said'}), an automatic date ${d?'promised':'not promised'} (must: ${date?'promised':'not promised'})${setup?`, the Stripe setup ${s?'said':'NOT SAID'}`:s?', THE STRIPE SETUP SAID':''}${settle?`, still settling ${w?'said':'NOT SAID'}`:w?', STILL SETTLING SAID':''}`); }
     }
     for(const l of ['de','lt']){ await p.evaluate((l)=>document.querySelector(`[data-lang="${l}"]`).click(),l); await p.waitForTimeout(400); const x=await open(CASES[0][0]); ok(x&&has(x,'es_moneyCheck',l)&&!promises(x,l),`in ${l==='de'?'German':'Lithuanian'}: Cuvori has to check it, no date gone by`); }
     await p.evaluate(()=>document.querySelector('[data-lang="en"]').click());
