@@ -1860,7 +1860,14 @@ export async function lockOrder(id, waitMs = LOCK_WAIT_MS) {
 // Also used to make payment pages (stripe-checkout): one key per exact request, renewed after a definite Stripe failure.
 export async function moneyPost(scope, path, body, opts = {}) {
   const key = await keyOf(scope);
-  try { const out = await stripe("POST", path, body, { preview: !!opts.preview, idempotency: key }); out[IDEM_KEY] = key; return out; }
+  try {
+    const out = await stripe("POST", path, body, { preview: !!opts.preview, idempotency: key });
+    // what Stripe made has a number (id), in every answer to these requests. One without it shows nothing was made: read as an
+    // answer that can't be read, so the step looks it up at Stripe the next time (check of 25 December 2026: at today's prices
+    // an Order was recorded as paid out, or as refunded, on such an answer)
+    if (typeof out.id !== "string" || !out.id) { const e = new Error("Payment provider response without a number"); e.outcomeUnknown = true; throw e; }
+    out[IDEM_KEY] = key; return out;
+  }
   catch (e) {
     if (e && typeof e === "object") e.idemKey = key;
     // The key stays while the outcome is unknown: no answer, an answer that can't be read, Stripe's "retry with the same
@@ -2108,58 +2115,69 @@ async function stepStopped(c, what, e) {
 // whatever the answer (unheardCounted), and is written only while a payout still waits for that, by the Order as it is now
 // (answerAwaited): the notes are written at the end of the run, and the Order may have closed since, or its chargeback or
 // inquiry been recorded (second check of 24 December 2026: 446 of 3,996 single failures left a note that was not true, 334 of
-// them for good, on a closed Order). When no payout waits for it any more, the hourly run takes it away (unaskedOver).
+// them for good, on a closed Order). When no payout waits for it any more, the hourly run takes it away (oldNotesGone).
 export async function payoutWaits(c, what, why) {
   const e = why === "unasked" ? fail(UNASKED, 409, "provider_down") : why === "banned" ? fail(BANNED, 409, "under_review") : why === "increase_unpaid" ? fail(INCREASE_UNPAID, 409, "topup_unpaid") : fail(NOT_READY, 409, "freelancer_not_ready");
   console.error("automatic payout waits", what, "order", c && c.id, why);
   if (c && typeof c.money_error === "string" && hasNote(c.money_error, n => n === stepText(what, e.message))) return;
-  if (why === "unasked" && !(await answerAwaited(await db.contract(c.id)))) return;
+  if (why === "unasked" && !(await payoutPending(await db.contract(c.id), what))) return;
   await stepStopped(c, what, e);
 }
-// Whether one of the Order's payouts is held up now by a step the hourly run could not make: what a person decided or approved
-// (also while the bank asks about the payment), or a payout on a date gone by (not while the bank asks); none while a
-// chargeback is open. openParts: the Order's parts that may be due, when they are read already.
-const OPEN_PARTS = "status=in.(submitted,approved)&transfer_ref=is.null&select=id,order_id,status,auto_release_at";
-async function answerAwaited(c, openParts = null) {
+// Whether the payout a stopped step's note names still waits: an automatic payout whose date has gone by, or that has started
+// (neither while the bank asks about the payment); the part the note names, the same way, or approved by the client; for the Order's settlement also what a person decided or approved, whatever the bank asks. None while a chargeback is
+// open. note: the note, or its heading; openParts: the Order's parts that may be due.
+const OPEN_PARTS = "status=in.(submitted,approved)&transfer_ref=is.null&select=id,order_id,status,auto_release_at", PART_HEAD = /^Money step stopped \(milestone ([0-9a-f-]{36})\): /;
+const withParts = (c) => !!c && !!c.has_milestones && ["funded", "delivered"].includes(c.status) && !chargebackOpen(c);
+function stillWaits(c, openParts, note) {
   if (!c || chargebackOpen(c)) return false;
-  const onDate = !inquiryOpen(c), gone = (t) => !!t && Date.parse(t) <= Date.now();
-  if (c.status === "resolving" || (c.status === "releasing" && (c.resolved_by || onDate)) || (c.status === "delivered" && onDate && gone(c.auto_release_at))) return true;
-  if (!c.has_milestones || !["funded", "delivered"].includes(c.status)) return false;
-  return (openParts || (await db.select("order_milestones", `order_id=eq.${c.id}&${OPEN_PARTS}`)) || []).some(m => m.status === "approved" || (onDate && gone(m.auto_release_at)));
+  const onDate = !inquiryOpen(c), gone = (t) => !!t && Date.parse(t) <= Date.now(), part = (PART_HEAD.exec(note) || [])[1];
+  if (part) return withParts(c) && openParts.some(m => m.id === part && (m.status === "approved" ? onDate || !m.auto_release_at : onDate && gone(m.auto_release_at)));
+  if (onDate && ((c.status === "delivered" && gone(c.auto_release_at)) || (c.status === "releasing" && !c.resolved_by))) return true;
+  return !note.startsWith(stepHead("automatic payout")) && (c.status === "resolving" || (c.status === "releasing" && !!c.resolved_by));
 }
-// The notes "Cuvori could not find out …" on Orders where no payout waits for that answer now: a chargeback or the bank's
-// inquiry came in by Stripe's own notice, the client sent the work back or opened a dispute, the Order closed. Taken away by
-// the hourly run (third check of 24 December 2026: they stayed until Stripe was asked again, beside the chargeback they said
-// could not be found). Page by page, until its time is up; parts are read for 25 Orders at once (an answer holds at most
-// what Supabase's "Max rows" allows, and a part left out would look like none is due).
-export async function unaskedOver(timeUp = () => false) {
-  const says = encodeURIComponent(UNASKED.split(",")[0]), seen = new Set();
+const payoutPending = async (c, what) => stillWaits(c, withParts(c) ? (await db.select("order_milestones", `order_id=eq.${c.id}&${OPEN_PARTS}`)) || [] : [], stepHead(what));
+// The notes of payouts that stopped and do not wait any more, taken away by the hourly run: of an automatic payout or a part's
+// ("Money step stopped (automatic payout): …", "(milestone <id>): …"), and "Cuvori could not find out …" under any heading. The
+// client sent the work back or opened a dispute, a chargeback or the bank's inquiry came in, the Order closed (third check of
+// 24 December 2026: "could not find out" stayed beside the chargeback it said could not be found; check of 25 December 2026:
+// the other ones stayed, an Order under "Needs a hand" with nothing left to do). What a person decided or approved keeps its
+// note until it goes through, and other notes are never touched. Page by page, until its time is up; parts are read for 25
+// Orders at once (an answer holds at most what Supabase's "Max rows" allows, and a part left out would look like none is due).
+export async function oldNotesGone(timeUp = () => false) {
+  const says = STEP_NOTE + " (", seen = new Set(), ofPayout = (n) => isUnasked(n) || PART_HEAD.test(n) || n.startsWith(stepHead("automatic payout"));
   for (let from = 0; !timeUp();) {
-    const page = (await db.select("contracts", `money_error=like.*${says}*&select=*&order=id.asc&limit=100&offset=${from}`)) || [];
-    const rows = page.filter(c => !seen.has(c.id) && seen.add(c.id));
+    const page = (await db.select("contracts", `money_error=like.*${encodeURIComponent(says)}*&select=*&order=id.asc&limit=100&offset=${from}`)) || [];
+    const rows = page.filter(c => !seen.has(c.id) && seen.add(c.id)), parts = new Map();
     if (!rows.length) return;
-    const noted = rows.filter(c => unaskedNote(c.money_error)), parts = new Map();
-    const withParts = noted.filter(c => c.has_milestones && ["funded", "delivered"].includes(c.status) && !chargebackOpen(c)).map(c => c.id);
-    for (let i = 0; i < withParts.length; i += 25)
-      for (const m of (await db.select("order_milestones", `order_id=in.(${withParts.slice(i, i + 25).join(",")})&${OPEN_PARTS}`)) || []) parts.set(m.order_id, [...(parts.get(m.order_id) || []), m]);
+    const ids = rows.filter(withParts).map(c => c.id);
+    for (let i = 0; i < ids.length; i += 25)
+      for (const m of (await db.select("order_milestones", `order_id=in.(${ids.slice(i, i + 25).join(",")})&${OPEN_PARTS}`)) || []) parts.set(m.order_id, [...(parts.get(m.order_id) || []), m]);
     from += page.length;
-    for (const c of noted) if (!(await answerAwaited(c, parts.get(c.id) || [])) && !timeUp()) { const u = await putNote(c.id, n => dropNote(n, isUnasked)); if (u && !unaskedNote(u.money_error)) from--; }   // (it leaves the list, so the next page starts one earlier)
+    for (const c of rows) {
+      const over = (n) => ofPayout(n) && !stillWaits(c, parts.get(c.id) || [], n);
+      if (!hasNote(c.money_error, over) || timeUp()) continue;
+      const u = await putNote(c.id, n => dropNote(n, over));
+      if (u && !String(u.money_error || "").includes(says)) from--;                       // (it leaves the list, so the next page starts one earlier)
+    }
   }
 }
 // A payout the hourly run tried and that failed before its own step could say why: Stripe refused to say how the Order's
 // payment page or its earlier transfers stand, say (third check of 24 December 2026: it waited hour after hour with only a
 // line in the Netlify log). Said on the Order like any stopped step, while that payout still waits, once: a stopped step's or
-// a Stripe check's note already there stays as it is. A 409 is no failure: the Order was changed by someone at that moment.
+// a Stripe check's note already there stays as it is. Cuvori's own 409 is no failure: the Order was changed by someone at that
+// moment (a 409 of Stripe's is one; check of 25 December 2026).
 export async function payoutStopped(c, what, e) {
-  if (e && e.status === 409) return;
+  if (e && e.status === 409 && !e.stripe) return;
   const x = await db.contract(c.id);
-  if (!stoppedNote(x && x.money_error) && await answerAwaited(x)) await stepStopped(x, what, e);
+  if (!stoppedNote(x && x.money_error) && await payoutPending(x, what)) await stepStopped(x, what, e);
 }
 // "Stripe was not asked", under any step's heading; and whether an Order's note says that, or that any step of it stopped or
 // its freelancer's account could not be checked (such an Order takes turns with the others like it: inTurn, hourly run)
 const isUnasked = (n) => n.startsWith(STEP_NOTE + " (") && n.endsWith(UNASKED);
 const unaskedNote = (note) => hasNote(note, isUnasked);
 export const stoppedNote = (note) => hasNote(note, n => isStepNote(n) || isCheckNote(n));
+// ... and whether all that stopped is waiting for the card money to settle at Stripe: it goes through by itself, in its order
+export const settlingNote = (note) => stoppedNote(note) && notesOf(note).filter(n => isStepNote(n) || isCheckNote(n)).every(n => n.endsWith(SETTLING) || n.endsWith(REFUND_SETTLING));
 // head: this step's own heading, or STEP_NOTE + " (" for every stopped step's note. Only while the note still reads
 // what this step read: a note written since stays.
 async function stepDone(c, head) {
@@ -3792,9 +3810,10 @@ async function releaseMilestoneLocked(c0, m, actor, ev, unasked = null) {
   // one opened at this very moment: nothing is paid out, and the person is told there is nothing to release)
   // an automatic payout (the hourly run, nobody approving) takes only a part that is still handed in with its review period
   // over at this very moment: the part may have been sent back and handed in again since the run read its list (a new
-  // period then runs). A part the client approved, or one whose payout stopped earlier, is taken as it is.
+  // period then runs). A part the client approved, or one whose payout stopped earlier, is taken as it is; the latter keeps its
+  // date, so the hourly run knows it for an automatic one (onItsDate).
   const auto = ev === "auto_release" && !actor;
-  const claimed = await db.claimMilestone(m.id, auto ? ["submitted"] : ["submitted", "approved"], { status: "approved", approved_at: m.approved_at || new Date().toISOString(), auto_release_at: null },
+  const claimed = await db.claimMilestone(m.id, auto ? ["submitted"] : ["submitted", "approved"], { status: "approved", approved_at: m.approved_at || new Date().toISOString(), auto_release_at: actor ? null : m.auto_release_at || null },
     auto ? `auto_release_at=lte.${encodeURIComponent(new Date().toISOString())}` : "")
     .catch(e => { if (/release_paused/.test(String(e && e.message))) throw fail("Nothing to release right now", 409, "nothing_to_release"); throw e; });
   if (!claimed) throw fail("This milestone was just changed, reload", 409, "milestone_changed");
