@@ -171,7 +171,7 @@ for (const plan of [1, 2]) for (const kind of ["approvals", "parts"]) await guar
   const said = {
     "the round": /every second of these places goes to the oldest payout that waits for its card money to settle, the others go round all of them, each run going on where the last one stopped, so each gets its turn/.test(s),
     "no lot any more": !/by lot/.test(s),
-    "paid already": /One that Stripe had paid already, its answer lost, is still found and counted within the hour/.test(s),
+    "paid already": /One that Stripe had paid already, its answer lost, is still found and counted, normally by the next hourly run/.test(s),
   };
   vuln(Object.values(said).some(v => !v), `Q6 SETUP.md -> ${Object.entries(said).map(([k, v]) => `${k}: ${v ? "said" : "NOT SAID"}`).join("; ")}`);
 }
