@@ -253,7 +253,7 @@ export default async () => {
   // 2,000 were read in one answer, and the parts of every Order after them were never paid)
   const open = [];
   for (let from = 0, p = 0; p < 50; p++) {
-    const page = (await db.select("contracts", `payment_mode=eq.escrow&status=in.(funded,delivered)&select=id,editor,status,chargeback_status,money_error,amount_cents,funded_cents,released_cents,refunded_cents&order=id.asc&limit=1000&offset=${from}`)) || [];
+    const page = (await db.select("contracts", `payment_mode=eq.escrow&status=in.(funded,delivered)&select=id,editor,status,currency,chargeback_status,money_error,amount_cents,funded_cents,released_cents,refunded_cents&order=id.asc&limit=1000&offset=${from}`)) || [];
     if (!page.length) break;
     open.push(...page); from += page.length;
   }
@@ -272,8 +272,17 @@ export default async () => {
   // asks about the payment or Stripe's notices are missing. One the client approved has none, and does. Check of 25 December
   // 2026: the two could not be told apart, and both went on)
   const onItsDate = m => m.status === "submitted" || !!m.auto_release_at;
-  const msStop = (m, why) => m.status === "approved" ? { started: why } : why;
-  const msHold = async m => { const c = orderOf.get(m.order_id); return !byDate && onItsDate(m) && !chargebackOpen(c) ? msStop(m, HELD) : chargebackOpen(c) ? "chargeback open" : m.amount_cents > heldCents(c) ? (await noteShortPart(c, m).catch(() => {}), SHORT) : onItsDate(m) && inquiryOpen(c) && await inquiryStillOpen(c) ? msStop(m, ASKED) : null; };
+  const msStop = (m, why) => m.status === "approved" ? { started: why } : why, evOf = m => onItsDate(m) ? "auto_release" : "approve";
+  // (a part worth more than its Order holds whose payout has started may be paid at Stripe already, its answer lost, and counted in
+  // the Order's total: that is looked up first, in its turn, before anything is said. Check of 26 December 2026: it stayed
+  // "approved" for good, and the Order said that money had gone back to the client)
+  const msHold = async m => {
+    const c = orderOf.get(m.order_id);
+    if (chargebackOpen(c)) return "chargeback open";
+    if (!byDate && onItsDate(m)) return msStop(m, HELD);
+    if (m.amount_cents > heldCents(c)) { if (m.status !== "approved") await noteShortPart(c, m).catch(() => {}); return msStop(m, SHORT); }
+    return onItsDate(m) && inquiryOpen(c) && await inquiryStillOpen(c) ? msStop(m, ASKED) : null;
+  };
   const msEditor = m => (orderOf.get(m.order_id) || {}).editor, msNote = m => (orderOf.get(m.order_id) || {}).money_error;
   await sortOut(byDate ? msDue.sort(byTime) : [], msEditor, msHold, async (m, why) => { aside(m, why); if (why === "freelancer banned") noteLater(orderOf.get(m.order_id) || { id: m.order_id }, `milestone ${m.id}`, why); }, msInto, false, msNote);
   // (a part the client approved is tried after the others also when its freelancer is banned: its payout may be at Stripe
@@ -288,7 +297,9 @@ export default async () => {
       if (!c || c.payment_mode !== "escrow" || !["funded", "delivered"].includes(c.status)) continue;
       if (chargebackOpen(c)) { skipped.push({ id: m.id, why: "chargeback open" }); continue; }
       if (m.held) {
-        if (await paidAtStripe(c, m.id)) { await releaseMilestone(c, m, null, "approve", NOT_NOW); done.push(m.id); } else skipped.push({ id: m.id, why: m.held });
+        if (await paidAtStripe(c, m.id)) { await releaseMilestone(c, m, null, evOf(m), NOT_NOW); done.push(m.id); continue; }
+        if (m.held === SHORT) await noteShortPart(c, m).catch(() => {});
+        skipped.push({ id: m.id, why: m.held });
         continue;
       }
       // (Stripe is asked about the Order's own payments right before the part is paid, as for a whole Order above)
@@ -304,7 +315,7 @@ export default async () => {
         const acct = await orderPayoutAccount(c);
         if (!accountReady(acct)) { await waits(c, `milestone ${m.id}`, "freelancer account not ready"); failed.push({ id: m.id, why: "freelancer account not ready" }); continue; }
       }
-      await releaseMilestone(c, m, null, m.status === "approved" ? "approve" : "auto_release", true);   // (Stripe was asked just above)
+      await releaseMilestone(c, m, null, evOf(m), true);   // (Stripe was asked just above)
       done.push(m.id);
     } catch (e) { failed.push({ id: m.id, why: e.message }); console.error("milestone auto-release failed for", m.id, e.message); stoppedLater({ id: m.order_id }, `milestone ${m.id}`, e); }
   }
@@ -374,8 +385,13 @@ export default async () => {
   // first payments counted on their Order whose ledger line could not be saved: added from Stripe's record, and their
   // card-fee surplus sent back (refunds, a chargeback and the surplus all go by that line)
   let linesAdded = 0, feesSettled2 = 0;
-  // (each of these repairs works through a short list; one that would start too late waits for the next run)
-  const repair = async (why, fn) => { if (over("repairs")) { waiting++; return null; } try { const r = await fn(); failed.push(...r.failed); return r; } catch (e) { failed.push({ id: null, why: why + ": " + e.message }); console.error(why + " check failed", e.message); return null; } };
+  // (feeOnce: what Stripe says about its Fees report is read once for the whole run, also for the late payments and the first and
+  // top-up lines: 20 late payments waiting for their fee asked 20 times over)
+  const feeOnce = {};
+  // (one that would start too late waits for the next run, and each looks at the clock before every Order: what is left waits too.
+  // Check of 26 December 2026: only the start was looked at, and after an hour without the database, 80 Orders whose lines
+  // were missing kept the run at slow answers past the 30 seconds: it was cut off, and what comes after was not done)
+  const repair = async (why, fn) => { if (over("repairs")) { waiting++; return null; } try { const r = await fn(() => over("repairs"), feeOnce); failed.push(...r.failed); waiting += r.waiting || 0; return r; } catch (e) { failed.push({ id: null, why: why + ": " + e.message }); console.error(why + " check failed", e.message); return null; } };
   linesAdded += ((await repair("first payment lines", repairFirstLines)) || {}).added || 0;
   // top-ups at today's prices counted on their Order whose ledger line could not be saved: the same, from Stripe's record
   linesAdded += ((await repair("top-up lines", repairTopupLines)) || {}).added || 0;
@@ -392,12 +408,7 @@ export default async () => {
   // whole payment goes back before anyone's card-fee surplus or Cuvori's own fee records (check of 2 November)
   const lateRefunded = ((await repair("late payments", retryLateRefunds)) || {}).done || 0;
   // and Stripe's real fee on their payments (Cuvori's cost: nothing goes back to the client for card costs), once it is known
-  // (with its own time check inside: one payment at a time, what is left waits for the next run)
-  // (what Stripe says about its Fees report is read once for the whole run, for both fee loops: feeOnce)
-  const feeOnce = {};
-  const fees2 = await repair("fees (new prices)", () => recordPlan2Fees(() => over("repairs"), feeOnce));
-  feesSettled2 = (fees2 || {}).done || 0;
-  if (fees2) waiting += fees2.waiting || 0;
+  feesSettled2 = ((await repair("fees (new prices)", recordPlan2Fees)) || {}).done || 0;
   // payments whose processing-fee surplus has not gone back to the card yet (the provider's fee was not known at the
   // time, or the refund failed); older than a couple of minutes so it never races the payment being recorded
   // (the 200 oldest and the 50 newest: payments that can never settle, a charged-back one, never keep a newer one from being
@@ -427,8 +438,7 @@ export default async () => {
     }
   }
   // money Stripe still holds apart for closed Orders (funds segregation; nothing to do for an Order never paid that way)
-  const heldApart = await repair("money held apart", () => sweepHeldApart(() => over("repairs")));
-  if (heldApart) waiting += heldApart.waiting || 0;
+  const heldApart = await repair("money held apart", sweepHeldApart);
   // last, the notes on the payouts set aside above (oldest first): one already there costs nothing, and those left when
   // the time is up are written the next hour
   for (const n of notes) {
