@@ -997,6 +997,12 @@ export async function ledger(c, row, same) {
   }
   return false;
 }
+// Today's prices: the line of a payout or a refund that a step counts from Stripe's record is written, or the step stops and is
+// tried again (the total is then ahead of the lines by it, and only the line is written). Check of 26 December 2026: a line the
+// database did not take was only logged, the Order closed, and its books lacked that payout for good.
+async function lineOrStop(c, line) {
+  if (!(await ledger(c, line, `kind=eq.${line.kind}&provider_ref=eq.${q(line.provider_ref)}`))) throw dbError(`the ${line.kind} line of ${line.provider_ref} could not be saved`);
+}
 // The chat card ("Order funded", "Payment released", …). Written after the money has moved, so, like the history line above,
 // a card that cannot be saved (the database did not answer for a moment) is written to the log and never fails the step:
 // the person is told what really happened, and Stripe is never asked to send a payment again that is already recorded.
@@ -1094,7 +1100,7 @@ export async function repairFirstLine(c, rows) {
 // that note stands among the Order's notes (check of 13 December 2026: only a note at the start was found, so behind a
 // chargeback's note the line of an Order paid over 30 days ago was never added, and the client's card-fee surplus never went
 // back). The card-fee surplus of a line added here goes back to the card right away.
-export async function repairFirstLines() {
+export async function repairFirstLines(timeUp = () => false, once = null) {
   const since = q(new Date(Date.now() - 30 * 86400e3).toISOString());          // the 2 minutes are checked by repairFirstLine
   const recent = (await db.select("contracts", `payment_mode=eq.escrow&funded_at=gt.${since}&select=*&order=funded_at.desc&limit=100`)) || [];
   // (the noted ones read in a fixed order; those still without their line are tried the one that failed least first: retryOrder)
@@ -1114,17 +1120,18 @@ export async function repairFirstLines() {
   const tries = await retryOrder("firstline", lacking.filter(c => notedIds.has(c.id)), { whole: notedAll.length < RETRY_READ });
   const isNoted = new Set(tries.list.map(c => c.id));
   const todo = [...lacking.filter(c => !notedIds.has(c.id)), ...tries.list];
-  let added = 0; const failed = [];
+  let added = 0, waiting = 0; const failed = [];
   for (const c of todo) {
+    if (timeUp()) { waiting++; continue; }
     try {
       const row = await repairFirstLine(c);
       if (!row) { if (hasNote(c.money_error, n => n.startsWith(FIRST_LINE_NOTE))) { failed.push({ id: c.id, why: "first payment line still missing" }); if (isNoted.has(c.id)) await tries.failed(c.id); } continue; }
       added++;
       if (isNoted.has(c.id)) await tries.ok(c.id);
-      await settleFee(c, row).catch(e => console.error("fee settle", c.id, e.message));
+      await settleFee(c, row, once).catch(e => console.error("fee settle", c.id, e.message));
     } catch (e) { failed.push({ id: c.id, why: "first payment line: " + e.message }); console.error("first payment line failed for", c.id, e.message); if (isNoted.has(c.id)) await tries.failed(c.id); }
   }
-  return { added, failed };
+  return { added, failed, waiting };
 }
 
 // ---- a top-up's ledger line ----
@@ -1214,7 +1221,7 @@ async function addTopupLine(c, pi, minAgeMs = 0) {
 // The hourly run, today's prices (the new prices' lines are repairPlan2Lines'): Orders paid in the last 30 days whose total
 // counts more than their lines show, and any Order whose note says a top-up's line failed. The card-fee surplus of a line
 // added here goes back to the card right away.
-export async function repairTopupLines() {
+export async function repairTopupLines(timeUp = () => false, once = null) {
   const since = q(new Date(Date.now() - 30 * 86400e3).toISOString());
   const recent = (await db.select("contracts", `payment_mode=eq.escrow&funded_at=gt.${since}&select=*&order=funded_at.desc&limit=100`)) || [];
   // (the noted Orders read in a fixed order, the one that failed least first: retryOrder, like the other lists)
@@ -1222,7 +1229,7 @@ export async function repairTopupLines() {
   const tries = await retryOrder("topupline", notedAll, { whole: notedAll.length < RETRY_READ });
   const notedIds = new Set(tries.list.map(c => c.id));
   const todo = [...new Map([...recent, ...tries.list].filter(c => !isPlan2(c) && nz(c.funded_cents)).map(c => [c.id, c])).values()];
-  let added = 0; const failed = [];
+  let added = 0, waiting = 0; const failed = [];
   if (!todo.length) return { added, failed };
   const lines = [];
   for (let i = 0; i < todo.length; i += 100)
@@ -1235,6 +1242,7 @@ export async function repairTopupLines() {
     if (!behind && !named.length) continue;
     if (isPi(c0.stripe_payment_intent) && !rows.some(r => r.provider_ref === c0.stripe_payment_intent)) continue;   // the first payment's line first (repairFirstLines)
     if (c0.paid_mode && c0.paid_mode !== STRIPE_MODE) continue;                       // paid in the other mode: these keys cannot see it
+    if (timeUp()) { waiting++; continue; }
     const unlock = await lockOrder(c0.id, 0).catch(() => null);
     if (!unlock) continue;                                                             // busy right now: the next run
     try {
@@ -1246,7 +1254,7 @@ export async function repairTopupLines() {
         const row = await addTopupLine(c, pi, FIRST_LINE_WAIT_MS);
         if (!row || had) continue;
         added++; rows.push(row);
-        await settleFee(c, row).catch(e => console.error("fee settle", c.id, e.message));
+        await settleFee(c, row, once).catch(e => console.error("fee settle", c.id, e.message));
       }
       const now = await db.contract(c.id);
       const still = !!now && notesOf(now.money_error).some(n => NAMED.test(n));
@@ -1255,7 +1263,7 @@ export async function repairTopupLines() {
     } catch (e) { failed.push({ id: c0.id, why: "top-up line: " + e.message }); console.error("top-up line failed for", c0.id, e.message); if (notedIds.has(c0.id)) await tries.failed(c0.id); }
     finally { await unlock(); }
   }
-  return { added, failed };
+  return { added, failed, waiting };
 }
 
 // ---- the payout lines: a milestone's payout, and the re-payment after a chargeback Cuvori won ----
@@ -1264,8 +1272,8 @@ export async function repairTopupLines() {
 // again (the counters already include it). A note that starts like this is not a retry marker: no money is on its way.
 export const MS_LINE_NOTE = "ledger line of a milestone payout not saved: ";
 export const REPAY_LINE_NOTE = "ledger line of the re-payment not saved: ";
-export async function repairPayoutLines() {
-  let added = 0; const failed = [];
+export async function repairPayoutLines(timeUp = () => false) {
+  let added = 0, waiting = 0; const failed = [];
   // milestones paid out in the last 30 days, and every paid-out milestone of an Order whose note says a line is missing (the
   // note found wherever it stands among the Order's notes: check of 13 December 2026, behind another one it was never found)
   const since = q(new Date(Date.now() - 30 * 86400e3).toISOString());
@@ -1286,6 +1294,7 @@ export async function repairPayoutLines() {
   const notedIds = new Set(noted.map(c => c.id)), notedIn = new Set(notedAll.map(c => c.id));
   for (const id of new Set([...byOrder.keys(), ...noted.map(c => c.id)])) {
     if (notedIn.has(id) && !notedIds.has(id)) continue;                                // failed for a day already: its next try is later
+    if (timeUp()) { waiting++; continue; }
     try { added += await repairMilestoneLines(id, byOrder.get(id) || []); if (notedIds.has(id)) await ((await stillNoted(id, MS_LINE_NOTE)) ? msTries.failed(id) : msTries.ok(id)); }
     catch (e) { failed.push({ id, why: "milestone payout line: " + e.message }); console.error("milestone payout line failed for", id, e.message); if (notedIds.has(id)) await msTries.failed(id); }
   }
@@ -1293,10 +1302,11 @@ export async function repairPayoutLines() {
   const repayAll = (await db.select("contracts", `money_error=like.${q("*" + REPAY_LINE_NOTE + "*")}&select=id&order=id.asc&limit=${RETRY_READ}`)) || [];
   const repTries = await retryOrder("repayline", repayAll, { whole: repayAll.length < RETRY_READ });
   for (const { id } of repTries.list) {
+    if (timeUp()) { waiting++; continue; }
     try { added += await repairRepayLine(id); await ((await stillNoted(id, REPAY_LINE_NOTE)) ? repTries.failed(id) : repTries.ok(id)); }
     catch (e) { failed.push({ id, why: "re-payment line: " + e.message }); console.error("re-payment line failed for", id, e.message); await repTries.failed(id); }
   }
-  return { added, failed };
+  return { added, failed, waiting };
 }
 async function repairMilestoneLines(id, missing) {
   const unlock = await lockOrder(id);
@@ -1396,7 +1406,7 @@ async function repairRepayLine(id) {
 // step's to count when it is tried again (it finds its transfer or refund at Stripe and never moves it twice).
 // Before schema v56 no Order is at the new prices and the database has none of their columns: nothing to do (newPricesInDb).
 const RECENT_PLAN2_DAYS = 90;
-export async function repairPlan2Lines() {
+export async function repairPlan2Lines(timeUp = () => false) {
   if (!(await newPricesInDb())) return { added: 0, failed: [] };
   const since = q(new Date(Date.now() - RECENT_PLAN2_DAYS * 86400e3).toISOString());
   const recent = (await db.select("contracts", `pricing_version=gte.2&payment_mode=eq.escrow&funded_at=gt.${since}&select=*&order=funded_at.desc&limit=300`)) || [];
@@ -1404,7 +1414,7 @@ export async function repairPlan2Lines() {
   const lines = [];
   for (let i = 0; i < recent.length; i += 100)
     lines.push(...((await db.select("order_payments", `order_id=in.(${recent.slice(i, i + 100).map(c => c.id).join(",")})&status=eq.succeeded&select=order_id,kind,amount_cents,note,provider_ref`)) || []));
-  let added = 0; const failed = [];
+  let added = 0, waiting = 0; const failed = [];
   for (const c of recent) {
     if (!isPlan2(c)) continue;
     const rows = lines.filter(l => l.order_id === c.id);
@@ -1415,13 +1425,14 @@ export async function repairPlan2Lines() {
     // parts any more: closed below once every payout is in the books
     const allOut = c.has_milestones && ["funded", "delivered"].includes(c.status) && heldCents(c) === 0;
     if (!behind && !allOut) continue;
+    if (timeUp()) { waiting++; continue; }
     const unlock = await lockOrder(c.id, 0).catch(() => null);
     if (!unlock) continue;                                                             // busy right now: the next run
     try { if (behind) added += await repairPlan2Order(c.id); await closeIfNothingLeft(c.id, null, { books: true }); }
     catch (e) { failed.push({ id: c.id, why: "ledger lines: " + e.message }); console.error("ledger lines from Stripe's record failed for", c.id, e.message); }
     finally { await unlock(); }
   }
-  return { added, failed };
+  return { added, failed, waiting };
 }
 // An Order in parts closes once nothing more can be paid out of it: every part is paid out, or it holds nothing any more for
 // the parts left (a chargeback the bank decided for the client took that money back while the Order went on, so those parts
@@ -1464,17 +1475,18 @@ async function closeIfNothingLeft(id, actor, { books = false } = {}) {
 }
 // The hourly run: every Order in parts still open that holds nothing (both price plans) is closed as above, under its lock
 // (an Order busy at that moment waits for the next run). Before, only plan 2 Orders whose every part was paid out were.
-export async function closeEmptyOrders() {
+export async function closeEmptyOrders(timeUp = () => false) {
   const rows = (await db.select("contracts", `payment_mode=eq.escrow&has_milestones=eq.true&status=in.(funded,delivered)&select=id,status,payment_mode,has_milestones,amount_cents,funded_cents,released_cents,refunded_cents,chargeback_status,money_error,paid_mode&order=id.asc&limit=2000`)) || [];
-  let closed = 0; const failed = [];
+  let closed = 0, waiting = 0; const failed = [];
   for (const c of rows.filter(c => heldCents(c) === 0 && owedCents(c) < MIN_TOPUP_CENTS && !chargebackOpen(c) && !pendingRepay(c) && !(c.paid_mode && c.paid_mode !== STRIPE_MODE))) {
+    if (timeUp()) { waiting++; continue; }
     const unlock = await lockOrder(c.id, 0).catch(() => null);
     if (!unlock) continue;
     try { if (await closeIfNothingLeft(c.id, null, { books: true })) closed++; }
     catch (e) { failed.push({ id: c.id, why: "closing an Order that holds nothing: " + e.message }); console.error("closing an Order that holds nothing failed for", c.id, e.message); }
     finally { await unlock(); }
   }
-  return { closed, failed };
+  return { closed, failed, waiting };
 }
 const oldEnough = (stripeSeconds) => Number.isFinite(stripeSeconds) && Date.now() - stripeSeconds * 1000 >= FIRST_LINE_WAIT_MS;   // its own step is long over
 async function repairPlan2Order(id) {
@@ -2056,14 +2068,22 @@ const isStepNote = (n) => n.startsWith(STEP_NOTE + " (") || oldStepNote(n);
 // and its stopped step's note goes with it (check of 7 November: "Money step stopped (milestone …)" stayed for good)
 // The part's history line and its chat card are written then, as when the part's own step pays it (check of 7 November: a
 // part counted this way had neither). True when it marked the part now.
-async function partPaid(c, mid, tid, actor = null, ev = null) {
+// Its note that it is worth more than the Order holds goes as well. A part paid on its date (it keeps that date; the client's
+// approval takes it away) is said to be released automatically, whichever step counts it, and never "approved" (check of 26
+// December 2026: one whose payout had stopped first read as released by hand, and every one as approved by the client in the chat).
+const paidOnItsDate = (m, actor) => !actor && !!m.auto_release_at;
+const partNote = (mid) => (n) => n.startsWith(stepHead(`milestone ${mid}`)) || shortPartOf(n) === mid;
+const partSaid = async (c, m, actor, more) => {
+  const auto = paidOnItsDate(m, actor);
+  await orderEvent(c, auto ? "milestone_auto_released" : "milestone_released", { milestone: m.id, title: m.title, amount_cents: m.amount_cents, ...more }, actor);
+  await contractEvent(c, auto ? "auto_release" : "milestone_approved", actor || c.client, { amount_cents: m.amount_cents, label: m.title });
+};
+async function partPaid(c, mid, tid, actor = null) {
   if (!mid) return false;
   const m = await db.claimMilestone(mid, ["submitted", "approved"], { status: "released", released_at: new Date().toISOString(), transfer_ref: tid }).catch(e => { console.error("milestone mark", c.id, e.message); return null; });
-  const head = stepHead(`milestone ${mid}`);
-  await putNote(c.id, n => dropNote(n, x => x.startsWith(head))).catch(e => console.error("milestone note", c.id, e && e.message));
+  await putNote(c.id, n => dropNote(n, partNote(mid))).catch(e => console.error("milestone note", c.id, e && e.message));
   if (!m) return false;
-  await orderEvent(c, ev === "auto_release" ? "milestone_auto_released" : "milestone_released", { milestone: mid, title: m.title, amount_cents: m.amount_cents, counted: true }, actor).catch(e => console.error("milestone history", c.id, e && e.message));
-  await contractEvent(c, "milestone_approved", actor || c.client, { amount_cents: m.amount_cents, label: m.title }).catch(e => console.error("milestone card", c.id, e && e.message));
+  await partSaid(c, m, actor, { counted: true }).catch(e => console.error("milestone history", c.id, e && e.message));
   return true;
 }
 // The hourly run: a part whose payout is in the books (its line, or all its lines when it was paid in pieces) but which is not
@@ -2141,10 +2161,17 @@ const payoutPending = async (c, what) => stillWaits(c, withParts(c) ? (await db.
 // client sent the work back or opened a dispute, a chargeback or the bank's inquiry came in, the Order closed (third check of
 // 24 December 2026: "could not find out" stayed beside the chargeback it said could not be found; check of 25 December 2026:
 // the other ones stayed, an Order under "Needs a hand" with nothing left to do). What a person decided or approved for the whole
-// Order keeps its note until it goes through, and other notes are never touched. Page by page, until its time is up; parts are read for 25
+// Order keeps its note until it goes through, and other notes are never touched. An Order that is over (paid out or given back) keeps
+// no note of a stopped step, of a decision not on record or of a part worth more than it holds (settledNotes takes them when it closes:
+// check of 26 December 2026, that one write failed and "please try again in a minute" stayed on a finished Order for good); a part that
+// is paid keeps none that it is worth more. Page by page, until its time is up; parts are read for 25
 // Orders at once (an answer holds at most what Supabase's "Max rows" allows, and a part left out would look like none is due).
 export async function oldNotesGone(timeUp = () => false) {
-  const says = STEP_NOTE + " (", seen = new Set(), ofPayout = (n) => isUnasked(n) || PART_HEAD.test(n) || n.startsWith(stepHead("automatic payout"));
+  for (const says of [STEP_NOTE + " (", SHORT_SAYS, DECISION_NOTE]) await notesGoneThatSay(says, timeUp);
+}
+async function notesGoneThatSay(says, timeUp) {
+  const seen = new Set(), ofPayout = (n) => isUnasked(n) || PART_HEAD.test(n) || n.startsWith(stepHead("automatic payout"));
+  const isOver = (c) => c.status === "completed" || c.status === "refunded", ofStep = (n) => n.startsWith(STEP_NOTE + " (") || isDecisionNote(n) || isShortNote(n);
   for (let from = 0; !timeUp();) {
     const page = (await db.select("contracts", `money_error=like.*${encodeURIComponent(says)}*&select=*&order=id.asc&limit=100&offset=${from}`)) || [];
     const rows = page.filter(c => !seen.has(c.id) && seen.add(c.id)), parts = new Map();
@@ -2152,9 +2179,12 @@ export async function oldNotesGone(timeUp = () => false) {
     const ids = rows.filter(withParts).map(c => c.id);
     for (let i = 0; i < ids.length; i += 25)
       for (const m of (await db.select("order_milestones", `order_id=in.(${ids.slice(i, i + 25).join(",")})&${OPEN_PARTS}`)) || []) parts.set(m.order_id, [...(parts.get(m.order_id) || []), m]);
+    const short = [...new Set(rows.filter(c => !isOver(c)).flatMap(c => notesOf(c.money_error).map(shortPartOf).filter(Boolean)))], paid = new Set();
+    for (let i = 0; i < short.length; i += 100)
+      for (const m of (await db.select("order_milestones", `id=in.(${short.slice(i, i + 100).join(",")})&status=eq.released&select=id`)) || []) paid.add(m.id);
     from += page.length;
     for (const c of rows) {
-      const over = (n) => ofPayout(n) && !stillWaits(c, parts.get(c.id) || [], n);
+      const over = (n) => (isOver(c) && ofStep(n)) || paid.has(shortPartOf(n)) || (ofPayout(n) && !stillWaits(c, parts.get(c.id) || [], n));
       if (!hasNote(c.money_error, over) || timeUp()) continue;
       const u = await putNote(c.id, n => dropNote(n, over));
       if (u && !String(u.money_error || "").includes(says)) from--;                       // (it leaves the list, so the next page starts one earlier)
@@ -2940,9 +2970,11 @@ const closedNote = (note) => dropNote(stepsOver(note), n => isDecisionNote(n) ||
 // A part worth more than its Order still holds (money went back to the client: a refund or a chargeback; and no price
 // increase is still to be paid in) can't be paid out as it is: it waits for Cuvori's decision. Said on the Order once per
 // part, by the client's approval that is refused and by the hourly run that sets it aside (check of 6 November: it waited
-// without a word to anyone). It goes once the Order is decided or closed; its words never start like the notes the hourly
-// run works from.
-const isShortNote = (n) => n.startsWith('part "') && n.includes(" is worth more than this Order still holds ");
+// without a word to anyone). It goes once the Order is decided or closed, or the part is paid; its words never start like the
+// notes the hourly run works from.
+const SHORT_SAYS = " is worth more than this Order still holds ";
+const isShortNote = (n) => n.startsWith('part "') && n.includes(SHORT_SAYS);
+const shortPartOf = (n) => (isShortNote(n) && (/ \(part ([0-9a-f-]{36})\)$/.exec(n) || [])[1]) || null;
 export async function noteShortPart(c, m) {
   if (!c || !m || owedCents(c) >= MIN_TOPUP_CENTS || !(nz(m.amount_cents) > heldCents(c))) return;
   const scope = `short_part:${m.id}`;
@@ -3169,7 +3201,7 @@ async function countRepaysP1(c, ts, rows) {
 // ones written are added); ts0: its payouts at Stripe; ev: the note of a whole-order payout's line.
 async function countUnbookedP1(c, rows, ts0, ev) {
   const sumOf = (kind) => sumKind(rows, kind);
-  const line = async (kind, cents, ref) => db.insert("order_payments", { order_id: c.id, provider: "stripe", status: "succeeded", kind, amount_cents: cents, provider_ref: String(ref).slice(0, 200), note: ev }).catch(e => console.error("ledger", e.message));
+  const line = (kind, cents, ref) => lineOrStop(c, { kind, amount_cents: cents, provider_ref: String(ref).slice(0, 200), note: ev });
   // a whole-order transfer at the provider that the books do not show (an earlier decision that broke off before it
   // could be written down) is the freelancer's money already: it is counted before anything else moves
   // A chargeback's pull-back may have brought such a transfer into the counter already (it sets the counter to Stripe's
@@ -3207,8 +3239,8 @@ async function countUnbookedP1(c, rows, ts0, ev) {
         if (!upd || !upd[0]) throw new Error("order changed during settlement");
         c = upd[0];
       }
-      await db.insert("order_payments", { order_id: c.id, provider: "stripe", status: "succeeded", kind: "release", milestone_id: t.metadata.milestone_id, amount_cents: lineCents, provider_ref: t.id, note: "milestone payout counted at settlement" })
-        .catch(e => console.error("ledger", c.id, e.message));
+      // (one that can't be saved now never stops the step: the part is marked paid out, and the hourly run adds it, repairPayoutLines)
+      await ledger(c, { kind: "release", milestone_id: t.metadata.milestone_id, amount_cents: lineCents, provider_ref: t.id, note: "milestone payout counted at settlement" }, `kind=eq.release&provider_ref=eq.${q(t.id)}`);
       rows.push({ kind: "release", provider_ref: t.id, amount_cents: lineCents });
     }
     await partPaid(c, t.metadata.milestone_id, t.id);
@@ -3237,7 +3269,7 @@ async function countOwnP1(c, ts0, rows, note) {
   if (!upd || !upd[0]) throw new Error("order changed during settlement");
   c = upd[0];
   if (lineCents > 0) {
-    await db.insert("order_payments", { order_id: c.id, provider: "stripe", status: "succeeded", kind: "release", amount_cents: lineCents, provider_ref: own.id, note }).catch(e => console.error("ledger", e.message));
+    await lineOrStop(c, { kind: "release", amount_cents: lineCents, provider_ref: own.id, note });
     rows.push({ kind: "release", provider_ref: own.id, amount_cents: lineCents });
   }
   console.error("the payout under way at Stripe is counted", c.id, own.id, own.amount, nz(own.amount_reversed), inCounter ? "(already in the counter)" : "");
@@ -3527,7 +3559,7 @@ async function settleLocked(c0, actor, ev, unasked = null) {
   // failed (counted as 35.00), or a decision's refund after a refund that failed, was never seen as counted: the step went
   // on with only what was still held, its line and its history said 25.00 or 0.00 where 60.00 was decided (second check of
   // 5 December 2026, tests/attack-check-dec5b.mjs)
-  const line = async (kind, cents, ref) => db.insert("order_payments", { order_id: c.id, provider: "stripe", status: "succeeded", kind, amount_cents: cents, provider_ref: String(ref).slice(0, 200), note: ev }).catch(e => console.error("ledger", e.message));
+  const line = (kind, cents, ref) => lineOrStop(c, { kind, amount_cents: cents, provider_ref: String(ref).slice(0, 200), note: ev });
   const counts = rows.filter(r => r.note !== "dashboard_refund_paid_out");
   const gapE = nz(c.released_cents) - (sumOf("release") - sumOf("reversal")),
     gapR = nz(c.refunded_cents) - (counts.filter(r => r.kind === "refund" || r.kind === "chargeback").reduce((a, r) => a + countedOf(r), 0) - failedBackOf(counts));
@@ -3822,13 +3854,16 @@ async function releaseMilestoneLocked(c0, m, actor, ev, unasked = null) {
     const inBooks = mine.some(t => !isPart(t)) || (mine.length > 0 && mine.reduce((a, t) => a + grossOf(t), 0) >= m.amount_cents);
     if (inBooks) {
       const tid = (mine.find(t => !isPart(t)) || mine[0]).id;
-      if (!(await partPaid(c, m.id, tid, actor, ev))) {
+      if (!(await partPaid(c, m.id, tid, actor))) {
         const now = await db.milestone(m.id);
         if (!now || now.status !== "released") throw new Error(`milestone ${m.id}: its payout is in the books, but it could not be marked as paid out yet`);
       }
       try { await closeIfNothingLeft(c.id, actor); } catch (e) { console.error("the Order could not be closed after its part was counted; the hourly run closes it", c.id, e && e.message); }
       return tid;
     }
+    // counted just now and marked as paid out, only its line could not be saved (the hourly run adds it, repairPayoutLines): it is
+    // paid (check of 26 December 2026: the Order then said that money had gone back to the client, and the client that it had changed)
+    if (bk.ts.some(t => (t.metadata.milestone_id || "") === m.id)) { const now = await db.milestone(m.id); if (now && now.status === "released") return now.transfer_ref; }
     if (!["funded", "delivered"].includes(c.status)) throw fail("Nothing to release right now", 409, "nothing_to_release");
   }
   if (m.amount_cents > heldCents(c)) { await noteShortPart(c, m); throw fail("Not enough money is held for this milestone", 409, "not_enough_held"); }
@@ -3837,9 +3872,11 @@ async function releaseMilestoneLocked(c0, m, actor, ev, unasked = null) {
   // an automatic payout (the hourly run, nobody approving) takes only a part that is still handed in with its review period
   // over at this very moment: the part may have been sent back and handed in again since the run read its list (a new
   // period then runs). A part the client approved, or one whose payout stopped earlier, is taken as it is; the latter keeps its
-  // date, so the hourly run knows it for an automatic one (onItsDate).
-  const auto = ev === "auto_release" && !actor;
-  const claimed = await db.claimMilestone(m.id, auto ? ["submitted"] : ["submitted", "approved"], { status: "approved", approved_at: m.approved_at || new Date().toISOString(), auto_release_at: actor ? null : m.auto_release_at || null },
+  // date, so the hourly run knows it for an automatic one (onItsDate). The client's approval takes the date away; it is never
+  // written back from the hourly run's list, which may be older than that approval (check of 26 December 2026: it was, and
+  // the part then waited while the bank asked about the payment, as if nobody had approved it).
+  const auto = ev === "auto_release" && !actor && m.status !== "approved";
+  const claimed = await db.claimMilestone(m.id, auto ? ["submitted"] : ["submitted", "approved"], { status: "approved", approved_at: m.approved_at || new Date().toISOString(), ...(actor ? { auto_release_at: null } : {}) },
     auto ? `auto_release_at=lte.${encodeURIComponent(new Date().toISOString())}` : "")
     .catch(e => { if (/release_paused/.test(String(e && e.message))) throw fail("Nothing to release right now", 409, "nothing_to_release"); throw e; });
   if (!claimed) throw fail("This milestone was just changed, reload", 409, "milestone_changed");
@@ -3858,6 +3895,7 @@ async function releaseMilestoneLocked(c0, m, actor, ev, unasked = null) {
   }
   if (!u) { await putNote(c.id, n => addNote(n, `counter update failed for milestone ${m.id}`)); throw new Error("could not record the release"); }
   u = await stepDone(u, stepHead(`milestone ${m.id}`));                               // this milestone's own note, if an earlier try stopped
+  if (hasNote(u.money_error, partNote(m.id))) u = (await putNote(u.id, n => dropNote(n, partNote(m.id)))) || u;     // (or that the Order held too little for it)
   // the payout's line: checked like the payments' lines, never left out in silence (under the new prices: what was kept and
   // what was sent, from the transfer)
   // (a payout from money held apart: one line per part, each naming its own transfer and payment)
@@ -3867,8 +3905,7 @@ async function releaseMilestoneLocked(c0, m, actor, ev, unasked = null) {
       await putNote(c.id, n => addNote(n, `${MS_LINE_NOTE}${m.id} (transfer ${t.id}; the hourly run adds it from Stripe's record; if this note stays, check by hand)`));
   } else if (!(await ledger(u, { kind: "release", milestone_id: m.id, amount_cents: m.amount_cents, provider_ref: transferId, note: ev }, isPlan2(c) ? byKey("release", transferId) : `kind=eq.release&milestone_id=eq.${m.id}`)))
     await putNote(c.id, n => addNote(n, `${MS_LINE_NOTE}${m.id} (transfer ${transferId}; the hourly run adds it from Stripe's record; if this note stays, check by hand)`));
-  await orderEvent(u, ev === "auto_release" ? "milestone_auto_released" : "milestone_released", { milestone: m.id, title: m.title, amount_cents: m.amount_cents }, actor);
-  await contractEvent(u, "milestone_approved", actor || c.client, { amount_cents: m.amount_cents, label: m.title });
+  await partSaid(u, claimed, actor);
   // the last part paid out, or nothing held any more for the parts left: the Order closes. The payout has gone through and is
   // counted, so a close the database does not answer is not an error for the person: the hourly run closes it
   // (closeEmptyOrders; check of 2 November: the client was shown "something went wrong", and a plan 1 Order stayed open)
@@ -3898,10 +3935,10 @@ const lateHead = (s) => `late payment ${s.payment_intent} (${(nz(s.amount_total)
 // a payment Cuvori treats as late is marked for good ("late_seen:<payment>"), whatever becomes of its refund: the check
 // against charging the same Order twice (chargedNotRecorded) must never take it for a first payment still being recorded
 const LATE_SEEN = "late_seen:";
-async function refundOrphan(s, why) {
+async function refundOrphan(s, why, once = null) {
   let out;
   if (isPi(s.payment_intent)) await db.insert("money_keys", { scope: LATE_SEEN + s.payment_intent, key: String(why).slice(0, 200) }).catch(() => {});
-  try { out = await refundOrphanNow(s, why); }
+  try { out = await refundOrphanNow(s, why, once); }
   catch (e) {
     // Once the refund is on the hourly run's list (retryLateRefunds), the payment is in hand: the error still makes Stripe
     // send it again, but the webhook counts its notice as received (lateReminded), so it does not hold every Order's payouts
@@ -3989,7 +4026,7 @@ async function lateChargedBack(s, why, { bankTook, rest, stuck }) {
 // is never refunded here (its note and its reminder just go), and nor is one whose note you marked as handled (a refused
 // refund, or a rest Stripe allows no refund for; never a wait for the bank). An Order busy at that very minute (another
 // payment step on it) is left for the next run, without waiting.
-export async function retryLateRefunds() {
+export async function retryLateRefunds(timeUp = () => false, once = null) {
   // Every reminder is looked at (oldest first, up to 500), and up to 20 that have something to do are worked on each run.
   // A refund still to be tried goes before a payment whose chargeback the bank is deciding, and those before the daily
   // watches; reminders with nothing to do this hour (the other mode's, a watch checked today) take no place. 20 reminders
@@ -4002,7 +4039,7 @@ export async function retryLateRefunds() {
   const stOf = ({ s }) => (s && isPi(s.payment_intent) ? tries.get(s.payment_intent) : undefined);
   const rank = ({ s }) => (!s ? 0 : s.state === "watch" ? 2 : s.waiting ? 1 : 0);
   const due = parsed.map((x, i) => ({ ...x, i })).sort((a, b) => rank(a) - rank(b) || retryTries(stOf(a)) - retryTries(stOf(b)) || a.i - b.i);
-  let done = 0, worked = 0; const failed = [];
+  let done = 0, worked = 0, waiting = 0; const failed = [];
   for (const x of due) {
     const { row, s } = x, st = stOf(x);
     if (worked >= 20) break;
@@ -4012,6 +4049,7 @@ export async function retryLateRefunds() {
     if (watch && !(Date.parse(s.watch_until) > Date.now())) { await db.remove("money_keys", `scope=eq.${q(row.scope)}`).catch(() => {}); await retryDone("late", s.payment_intent, st); continue; }   // 180 days: the watch ends
     if (watch && Date.now() - Date.parse(s.checked_at) < 86400e3) continue;          // once a day
     if (!retryDue(st)) continue;                                                     // failed for a day already: its next try is later
+    if (timeUp()) { waiting++; continue; }
     worked++;
     const unlock = isUuid(s.client_reference_id) ? await lockOrder(s.client_reference_id, 0).catch(() => null) : () => {};
     if (!unlock) continue;                                                           // busy right now: the next run
@@ -4025,7 +4063,7 @@ export async function retryLateRefunds() {
         await db.update("money_keys", `scope=eq.${q(row.scope)}`, { key: JSON.stringify({ ...s, state: "refund", noted: false, stuck: undefined }) });
       }
       if (await contractByPi(s.payment_intent)) { await lateRefundDone(s); await retryDone("late", s.payment_intent, st); continue; }   // on an Order after all: not a late payment
-      const r = await refundOrphan(s, s.why || "late payment");
+      const r = await refundOrphan(s, s.why || "late payment", once);
       if (r !== "chargeback_open") done++;
       await retryDone("late", s.payment_intent, st);                                 // refunded, or waiting for the bank: no failed tries any more
     } catch (e) {
@@ -4034,7 +4072,7 @@ export async function retryLateRefunds() {
     }
     finally { await unlock(); }
   }
-  return { done, failed };
+  return { done, failed, waiting };
 }
 // The newest chargeback on a payment: state "open" (the bank is deciding), "lost" (decided for the client; amount: what the
 // bank took back), "inquiry" (the bank only asks about the payment), or null (none, or decided for Cuvori). refundable:
@@ -4073,7 +4111,7 @@ async function lateInquiry(o) {
   if (c && (await claimScope(`late_full:${pi}`).catch(() => false)) && !(await orderEvent(c, "late_payment_refunded", { amount_cents: rest, card_fee_cents: 0, total_cents: ch.amount, full: true }, null))) await dropKey(`late_full:${pi}`);
   return "refunded";
 }
-async function refundOrphanNow(s, why) {
+async function refundOrphanNow(s, why, once = null) {
   const p = await stripe("GET", `/payment_intents/${s.payment_intent}`, { "expand[]": "latest_charge.balance_transaction" });
   const ch = p && p.latest_charge && typeof p.latest_charge === "object" ? p.latest_charge : null;
   const bt = ch && ch.balance_transaction && typeof ch.balance_transaction === "object" ? ch.balance_transaction : null;
@@ -4088,7 +4126,7 @@ async function refundOrphanNow(s, why) {
   const full = Number((s.metadata || {}).pricing_version) >= 2 || Number((p && p.metadata || {}).pricing_version) >= 2 || isPlan2(order);
   const sameCurrency = full ? !!ch : !!bt && (!bt.currency || String(bt.currency).toLowerCase() === String(s.currency || ch && ch.currency || "").toLowerCase());
   // Stripe's fee: from the balance entry, or (standalone fees: the entry shows 0) from the Fees report, days later
-  const cardFee = full ? 0 : ch && sameCurrency ? (entryFee(bt) ?? await reportedFee(ch, s.currency || ch.currency)) : null;
+  const cardFee = full ? 0 : ch && sameCurrency ? (entryFee(bt) ?? await reportedFee(ch, s.currency || ch.currency, once)) : null;
   if (!ch || !Number.isInteger(ch.amount) || (!full && !bt) || !sameCurrency || !Number.isInteger(cardFee)) {
     const e = new Error(`late payment ${s.payment_intent} not refunded yet: the card fee Stripe kept on it is not known (${why})`); e.outcomeUnknown = true;
     e.waiting = !!ch && Number.isInteger(ch.created) && Date.now() - ch.created * 1000 < FEE_WAIT_MS && sameCurrency;   // only waiting for Stripe's fee: not a failed try
