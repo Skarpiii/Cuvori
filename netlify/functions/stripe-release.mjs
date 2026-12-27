@@ -42,6 +42,14 @@ export default safe(async (req) => {
   // the state first: Release on an Order that is already closed (a second tab, a second click) is told there is nothing
   // to release, never "amount missing", which would sound as if money were lost
   if (!resume && !["funded", "delivered"].includes(c.status)) return refuse(409, "Nothing to release right now", "nothing_to_release");
+  // An automatic payout that has started (it stopped, or the hourly run makes it at this very moment) and that the client approves
+  // is the client's from now on, like a part's (releaseMilestone): it goes on while the bank asks about the payment, and the history
+  // says "released". Its time (resolved_at) stays: Stripe's record of the payout goes by it. Check of 26 December 2026: the approval
+  // was not written down, and the payout waited as if nobody had approved it.
+  if (resume && !c.resolved_by) {
+    const rows = await db.update("contracts", `id=eq.${c.id}&status=eq.releasing&resolution=eq.release&resolved_by=is.null`, { resolved_by: me.id });
+    if (rows && rows[0]) c = rows[0];                                  // (nothing written: approved or closed a moment ago; the settlement looks again)
+  }
   const cents = heldCents(c);
   if (!cents) return refuse(409, "Order amount missing", "nothing_to_release");
   let row = resume ? c : null;
