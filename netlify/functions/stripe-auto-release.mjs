@@ -123,7 +123,9 @@ async function owing(c) {
 // Netlify stops a scheduled function after 30 seconds. The run stops starting new work in time, so it never stops in the
 // middle of a step, and each part of it gets its turn every hour: what is left waits for the next run (its order: inTurn).
 // The notes on payouts that wait come last: they never take the payouts' time.
-const LIMITS = { orders: 12e3, parts: 17e3, chargebacks: 20e3, repairs: 25e3, notes: 26e3 };
+// The missing ledger lines end before the late payments' refunds and the fees, so a client's refund is made whatever they take (check
+// of 26 December 2026: 45 Orders whose lines could never be added took every run's time, and a late refund was never made).
+const LIMITS = { orders: 12e3, parts: 17e3, chargebacks: 20e3, lines: 22.5e3, repairs: 25e3, notes: 26e3 };
 
 export default async () => {
   const t0 = performance.now(), over = (part) => performance.now() - t0 > LIMITS[part];
@@ -391,18 +393,18 @@ export default async () => {
   // (one that would start too late waits for the next run, and each looks at the clock before every Order: what is left waits too.
   // Check of 26 December 2026: only the start was looked at, and after an hour without the database, 80 Orders whose lines
   // were missing kept the run at slow answers past the 30 seconds: it was cut off, and what comes after was not done)
-  const repair = async (why, fn) => { if (over("repairs")) { waiting++; return null; } try { const r = await fn(() => over("repairs"), feeOnce); failed.push(...r.failed); waiting += r.waiting || 0; return r; } catch (e) { failed.push({ id: null, why: why + ": " + e.message }); console.error(why + " check failed", e.message); return null; } };
-  linesAdded += ((await repair("first payment lines", repairFirstLines)) || {}).added || 0;
+  const repair = async (why, fn, end = "repairs") => { if (over(end)) { waiting++; return null; } try { const r = await fn(() => over(end), feeOnce); failed.push(...r.failed); waiting += r.waiting || 0; return r; } catch (e) { failed.push({ id: null, why: why + ": " + e.message }); console.error(why + " check failed", e.message); return null; } };
+  linesAdded += ((await repair("first payment lines", repairFirstLines, "lines")) || {}).added || 0;
   // top-ups at today's prices counted on their Order whose ledger line could not be saved: the same, from Stripe's record
-  linesAdded += ((await repair("top-up lines", repairTopupLines)) || {}).added || 0;
+  linesAdded += ((await repair("top-up lines", repairTopupLines, "lines")) || {}).added || 0;
   // payout lines (a milestone's payout, a re-payment after a won chargeback) that could not be saved: added the same way
-  linesAdded += ((await repair("payout lines", repairPayoutLines)) || {}).added || 0;
+  linesAdded += ((await repair("payout lines", repairPayoutLines, "lines")) || {}).added || 0;
   // Orders at the new prices: any ledger line of any kind their totals count but their books don't show (a top-up, a payout,
   // a pull-back, a refund, a lost chargeback), added from Stripe's record, so the ledger check's line_missing clears by itself
-  linesAdded += ((await repair("ledger lines (new prices)", repairPlan2Lines)) || {}).added || 0;
+  linesAdded += ((await repair("ledger lines (new prices)", repairPlan2Lines, "lines")) || {}).added || 0;
   // Orders in parts that hold nothing any more and are owed nothing, still open (their last payout's closing write was not
   // answered, or a chargeback took the money for the parts left): closed, both price plans (check of 2 November)
-  await repair("Orders that hold nothing", closeEmptyOrders);
+  await repair("Orders that hold nothing", closeEmptyOrders, "lines");
   // late payments charged but not back on the card yet (Stripe refused the refund, or did not answer): tried again until
   // the money is back; Stripe itself stops sending them again after about 3 days. Before the card fees below: a client's
   // whole payment goes back before anyone's card-fee surplus or Cuvori's own fee records (check of 2 November)
