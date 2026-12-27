@@ -1119,17 +1119,20 @@ export async function repairFirstLines(timeUp = () => false, once = null) {
   }
   const tries = await retryOrder("firstline", lacking.filter(c => notedIds.has(c.id)), { whole: notedAll.length < RETRY_READ });
   const isNoted = new Set(tries.list.map(c => c.id));
-  const todo = [...lacking.filter(c => !notedIds.has(c.id)), ...tries.list];
+  // (one without a note the same way, under a key of its own: a line that can never be added took its time every hour for good;
+  // check of 26 December 2026)
+  const fresh = await retryOrder("firstline0", lacking.filter(c => !notedIds.has(c.id)), { max: lacking.length, whole: true }), of = (id) => (isNoted.has(id) ? tries : fresh);
+  const todo = [...fresh.list, ...tries.list];
   let added = 0, waiting = 0; const failed = [];
   for (const c of todo) {
     if (timeUp()) { waiting++; continue; }
     try {
       const row = await repairFirstLine(c);
-      if (!row) { if (hasNote(c.money_error, n => n.startsWith(FIRST_LINE_NOTE))) { failed.push({ id: c.id, why: "first payment line still missing" }); if (isNoted.has(c.id)) await tries.failed(c.id); } continue; }
+      if (!row) { if (hasNote(c.money_error, n => n.startsWith(FIRST_LINE_NOTE))) { failed.push({ id: c.id, why: "first payment line still missing" }); } await of(c.id).failed(c.id); continue; }
       added++;
-      if (isNoted.has(c.id)) await tries.ok(c.id);
+      await of(c.id).ok(c.id);
       await settleFee(c, row, once).catch(e => console.error("fee settle", c.id, e.message));
-    } catch (e) { failed.push({ id: c.id, why: "first payment line: " + e.message }); console.error("first payment line failed for", c.id, e.message); if (isNoted.has(c.id)) await tries.failed(c.id); }
+    } catch (e) { failed.push({ id: c.id, why: "first payment line: " + e.message }); console.error("first payment line failed for", c.id, e.message); await of(c.id).failed(c.id); }
   }
   return { added, failed, waiting };
 }
@@ -1235,6 +1238,7 @@ export async function repairTopupLines(timeUp = () => false, once = null) {
   for (let i = 0; i < todo.length; i += 100)
     lines.push(...((await db.select("order_payments", `order_id=in.(${todo.slice(i, i + 100).map(c => c.id).join(",")})&kind=eq.fund&status=eq.succeeded&select=order_id,amount_cents,provider_ref`)) || []));
   const NAMED = new RegExp(`^top-up (pi_[A-Za-z0-9_]+) ${TOPUP_LINE_FAILED}`);
+  const lacking = new Map(), notedIn = new Set(notedAll.map(c => c.id));
   for (const c0 of todo) {
     const rows = lines.filter(l => l.order_id === c0.id);
     const named = notesOf(c0.money_error).map(n => (NAMED.exec(n) || [])[1]).filter(isPi);
@@ -1242,7 +1246,13 @@ export async function repairTopupLines(timeUp = () => false, once = null) {
     if (!behind && !named.length) continue;
     if (isPi(c0.stripe_payment_intent) && !rows.some(r => r.provider_ref === c0.stripe_payment_intent)) continue;   // the first payment's line first (repairFirstLines)
     if (c0.paid_mode && c0.paid_mode !== STRIPE_MODE) continue;                       // paid in the other mode: these keys cannot see it
+    lacking.set(c0.id, { c0, rows, named, behind });
+  }
+  // (one without a note: least failed first and less often after a day too, as in repairFirstLines)
+  const fresh = await retryOrder("topupline0", [...lacking.values()].map(x => x.c0).filter(c => !notedIn.has(c.id)), { max: lacking.size, whole: true });
+  for (const { c0, rows, named, behind } of [...fresh.list, ...tries.list].map(c => lacking.get(c.id)).filter(Boolean)) {
     if (timeUp()) { waiting++; continue; }
+    let got = 0;
     const unlock = await lockOrder(c0.id, 0).catch(() => null);
     if (!unlock) continue;                                                             // busy right now: the next run
     try {
@@ -1253,14 +1263,14 @@ export async function repairTopupLines(timeUp = () => false, once = null) {
         const had = rows.some(r => r.provider_ref === pi);
         const row = await addTopupLine(c, pi, FIRST_LINE_WAIT_MS);
         if (!row || had) continue;
-        added++; rows.push(row);
+        added++; got++; rows.push(row);
         await settleFee(c, row, once).catch(e => console.error("fee settle", c.id, e.message));
       }
       const now = await db.contract(c.id);
       const still = !!now && notesOf(now.money_error).some(n => NAMED.test(n));
       if (still) failed.push({ id: c.id, why: "top-up line still missing" });
-      if (notedIds.has(c.id)) await (still ? tries.failed(c.id) : tries.ok(c.id));
-    } catch (e) { failed.push({ id: c0.id, why: "top-up line: " + e.message }); console.error("top-up line failed for", c0.id, e.message); if (notedIds.has(c0.id)) await tries.failed(c0.id); }
+      if (notedIds.has(c.id)) await (still ? tries.failed(c.id) : tries.ok(c.id)); else await (got ? fresh.ok(c.id) : fresh.failed(c.id));
+    } catch (e) { failed.push({ id: c0.id, why: "top-up line: " + e.message }); console.error("top-up line failed for", c0.id, e.message); await (notedIds.has(c0.id) ? tries : fresh).failed(c0.id); }
     finally { await unlock(); }
   }
   return { added, failed, waiting };
@@ -1292,11 +1302,13 @@ export async function repairPayoutLines(timeUp = () => false) {
   // (a noted Order whose note is still there after its try counts as failing)
   const stillNoted = async (id, which) => { const x = await db.contract(id).catch(() => null); return !!x && hasNote(x.money_error, n => n.startsWith(which)); };
   const notedIds = new Set(noted.map(c => c.id)), notedIn = new Set(notedAll.map(c => c.id));
-  for (const id of new Set([...byOrder.keys(), ...noted.map(c => c.id)])) {
-    if (notedIn.has(id) && !notedIds.has(id)) continue;                                // failed for a day already: its next try is later
+  // (one without a note: least failed first and less often after a day too, as in repairFirstLines; one with a note that failed for a day
+  // already: its next try is later)
+  const fresh = await retryOrder("msline0", [...byOrder.keys()].filter(id => !notedIn.has(id)).map(id => ({ id })), { max: byOrder.size, whole: true });
+  for (const { id } of [...fresh.list, ...noted]) {
     if (timeUp()) { waiting++; continue; }
-    try { added += await repairMilestoneLines(id, byOrder.get(id) || []); if (notedIds.has(id)) await ((await stillNoted(id, MS_LINE_NOTE)) ? msTries.failed(id) : msTries.ok(id)); }
-    catch (e) { failed.push({ id, why: "milestone payout line: " + e.message }); console.error("milestone payout line failed for", id, e.message); if (notedIds.has(id)) await msTries.failed(id); }
+    try { const got = await repairMilestoneLines(id, byOrder.get(id) || []); added += got; if (notedIds.has(id)) await ((await stillNoted(id, MS_LINE_NOTE)) ? msTries.failed(id) : msTries.ok(id)); else await (got ? fresh.ok(id) : fresh.failed(id)); }
+    catch (e) { failed.push({ id, why: "milestone payout line: " + e.message }); console.error("milestone payout line failed for", id, e.message); await (notedIds.has(id) ? msTries : fresh).failed(id); }
   }
   // re-payments after a won chargeback (their note found wherever it stands, as above)
   const repayAll = (await db.select("contracts", `money_error=like.${q("*" + REPAY_LINE_NOTE + "*")}&select=id&order=id.asc&limit=${RETRY_READ}`)) || [];
@@ -1414,7 +1426,7 @@ export async function repairPlan2Lines(timeUp = () => false) {
   const lines = [];
   for (let i = 0; i < recent.length; i += 100)
     lines.push(...((await db.select("order_payments", `order_id=in.(${recent.slice(i, i + 100).map(c => c.id).join(",")})&status=eq.succeeded&select=order_id,kind,amount_cents,note,provider_ref`)) || []));
-  let added = 0, waiting = 0; const failed = [];
+  let added = 0, waiting = 0; const failed = [], lacking = [], emptied = [];
   for (const c of recent) {
     if (!isPlan2(c)) continue;
     const rows = lines.filter(l => l.order_id === c.id);
@@ -1424,13 +1436,20 @@ export async function repairPlan2Lines(timeUp = () => false) {
     // an Order in parts whose last part was paid out, but whose closing write was lost, or that holds nothing for its other
     // parts any more: closed below once every payout is in the books
     const allOut = c.has_milestones && ["funded", "delivered"].includes(c.status) && heldCents(c) === 0;
-    if (!behind && !allOut) continue;
+    if (behind) lacking.push(c); else if (allOut) emptied.push(c);
+  }
+  // (the one that failed least first, and one whose lines could not be added for a day less often, retryOrder: a few that can never be
+  // added took the time of every other one, hour after hour; check of 26 December 2026)
+  const tries = await retryOrder("plan2line", lacking, { max: lacking.length, whole: true }), again = new Set(tries.list.map(c => c.id));
+  for (const c of [...tries.list, ...emptied]) {
     if (timeUp()) { waiting++; continue; }
     const unlock = await lockOrder(c.id, 0).catch(() => null);
     if (!unlock) continue;                                                             // busy right now: the next run
-    try { if (behind) added += await repairPlan2Order(c.id); await closeIfNothingLeft(c.id, null, { books: true }); }
+    let got = 0;
+    try { if (again.has(c.id)) { got = await repairPlan2Order(c.id); added += got; } await closeIfNothingLeft(c.id, null, { books: true }); }
     catch (e) { failed.push({ id: c.id, why: "ledger lines: " + e.message }); console.error("ledger lines from Stripe's record failed for", c.id, e.message); }
     finally { await unlock(); }
+    if (again.has(c.id)) await (got ? tries.ok(c.id) : tries.failed(c.id));
   }
   return { added, failed, waiting };
 }
@@ -2980,7 +2999,9 @@ export async function noteShortPart(c, m) {
   const scope = `short_part:${m.id}`;
   if (!(await claimScope(scope).catch(() => false))) return;
   const cur = String(c.currency || "").toUpperCase(), amt = (x) => `${(nz(x) / 100).toFixed(2)} ${cur}`;
-  const text = `part "${cut(String(m.title || ""), 80)}" (${amt(m.amount_cents)}) is worth more than this Order still holds (${amt(heldCents(c))}): money went back to the client (a refund or a chargeback), so it can't be paid out as it is. Decide the Order in the admin panel (part ${m.id})`;
+  // (the title is a person's own words: never the sign that separates the notes, ALSO. Check of 26 December 2026: with " · Also: " in it
+  // the note was not known again, so it was written once more every hour and stayed when the part was paid)
+  const text = `part "${cut(String(m.title || "").replaceAll("·", "-"), 80)}" (${amt(m.amount_cents)}) is worth more than this Order still holds (${amt(heldCents(c))}): money went back to the client (a refund or a chargeback), so it can't be paid out as it is. Decide the Order in the admin panel (part ${m.id})`;
   const row = await putNote(c.id, n => addNote(n, text));
   if (!row || !hasNote(row.money_error, n => n === text)) await dropKey(scope);                      // not written: the next try writes it
 }
@@ -3541,6 +3562,7 @@ async function settleLocked(c0, actor, ev, unasked = null) {
   if (!chargebackOpen(c)) c = await outsideRefundsFirst(c);
   if (chargebackOpen(c)) throw fail(CHARGEBACK, 409, "chargeback_open");
   if (c.status !== c0.status) throw fail("The order changed a moment ago — reload the page.", 409, "order_changed");
+  if (ev === "auto_release" && c.resolved_by) ev = "approve";                          // the client approved it since the hourly run read its list
   if (isPlan2(c)) return settleLockedV2(c, actor, ev, unasked);
   const editorCents = nz(c.split_editor_cents), refundCents = nz(c.refund_cents);
   const now = new Date().toISOString();
