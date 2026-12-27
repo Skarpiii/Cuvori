@@ -1111,12 +1111,6 @@ export async function repairFirstLines(timeUp = () => false, once = null) {
   for (let i = 0; i < all.length; i += 100)
     for (const r of ((await db.select("order_payments", `kind=eq.fund&provider_ref=in.(${all.slice(i, i + 100).map(c => q(c.stripe_payment_intent)).join(",")})&select=provider_ref`)) || [])) have.add(r.provider_ref);
   const notedIds = new Set(notedAll.map(c => c.id)), lacking = all.filter(c => !have.has(c.stripe_payment_intent));
-  // a noted Order whose line is there after all (its save landed after Cuvori had stopped waiting for its answer, see ledger):
-  // its note goes, so the admin is not told to check a line that is there (check of 13 December 2026)
-  for (const c of all.filter(c => notedIds.has(c.id) && have.has(c.stripe_payment_intent))) {
-    const mine = (n) => n.startsWith(FIRST_LINE_NOTE) && n.includes(c.stripe_payment_intent);
-    if (hasNote(c.money_error, mine)) await putNote(c.id, n => dropNote(n, mine)).catch(e => console.error("first payment line note not removed", c.id, e && e.message));
-  }
   const tries = await retryOrder("firstline", lacking.filter(c => notedIds.has(c.id)), { whole: notedAll.length < RETRY_READ });
   const isNoted = new Set(tries.list.map(c => c.id));
   // (one without a note the same way, under a key of its own: a line that can never be added took its time every hour for good;
@@ -1133,6 +1127,14 @@ export async function repairFirstLines(timeUp = () => false, once = null) {
       await of(c.id).ok(c.id);
       await settleFee(c, row, once).catch(e => console.error("fee settle", c.id, e.message));
     } catch (e) { failed.push({ id: c.id, why: "first payment line: " + e.message }); console.error("first payment line failed for", c.id, e.message); await of(c.id).failed(c.id); }
+  }
+  // a noted Order whose line is there after all (its save landed after Cuvori had stopped waiting for its answer, see ledger):
+  // its note goes, so the admin is not told to check a line that is there (check of 13 December 2026); after the lines, in the
+  // time left (check of 27 December 2026: 300 such notes took the run past Netlify's 30 seconds, and no line was added)
+  for (const c of all.filter(c => notedIds.has(c.id) && have.has(c.stripe_payment_intent))) {
+    if (timeUp()) { waiting++; continue; }
+    const mine = (n) => n.startsWith(FIRST_LINE_NOTE) && n.includes(c.stripe_payment_intent);
+    if (hasNote(c.money_error, mine)) await putNote(c.id, n => dropNote(n, mine)).catch(e => console.error("first payment line note not removed", c.id, e && e.message));
   }
   return { added, failed, waiting };
 }
@@ -1823,6 +1825,7 @@ async function keyOf(scope) {
 }
 export const moneyKey = (scope) => keyOf(scope);
 export const dropKey = (scope) => db.remove("money_keys", `scope=eq.${q(scope)}`).catch(() => {});
+async function dropKeys(scopes) { for (let i = 0; i < scopes.length; i += 50) await db.remove("money_keys", `scope=in.(${scopes.slice(i, i + 50).map(q).join(",")})`); }
 // forgets the key only if it is still the given one: a newer key another request has just stored is never removed
 export const dropKeyIf = (scope, key) => (key ? db.remove("money_keys", `scope=eq.${q(scope)}&key=eq.${q(key)}`).catch(() => {}) : Promise.resolve());
 // The hourly run's retries (a card-fee surplus, a late payment's refund) that keep failing, or keep waiting for Stripe, never
@@ -1859,7 +1862,9 @@ export const retryDone = (kind, id, st) => (st ? dropKey(RETRY + kind + ":" + id
 export const RETRY_READ = 500;
 export async function retryOrder(kind, rows, { max = 20, whole = false } = {}) {
   const st = await retryStates(kind);
-  if (whole) { const ids = new Set(rows.map(r => String(r.id))); for (const [id, s] of st) if (!ids.has(id)) await retryDone(kind, id, s); }
+  // (50 in one request; what the database does not answer goes the next hour. Check of 27 December 2026: one request each, 300 of them
+  // took a busy hour's run past Netlify's 30 seconds)
+  if (whole) { const ids = new Set(rows.map(r => String(r.id))); await dropKeys([...st.keys()].filter(id => !ids.has(id)).map(id => RETRY + kind + ":" + id)).catch(() => {}); }
   const list = rows.filter(r => retryDue(st.get(String(r.id)))).sort((a, b) => retryTries(st.get(String(a.id))) - retryTries(st.get(String(b.id)))).slice(0, max);
   return { list, ok: (id) => retryDone(kind, id, st.get(String(id))), failed: (id) => retryLater(kind, id, st.get(String(id))).catch(() => {}) };
 }
@@ -2110,7 +2115,7 @@ async function partPaid(c, mid, tid, actor = null) {
 // card (check of 8 November: such a part stayed "approved" for good, with neither). Looked up from the parts not marked yet
 // (however long ago their payout was counted), 1,000 an hour in turn, so every one is looked at (check of 8 November,
 // re-check: only the first 2,000 ever were); a payout line's re-payment after a won chargeback is no part's payout.
-export async function markCountedParts() {
+export async function markCountedParts(timeUp = () => false) {
   const SWEEP = "sweep:counted_parts";
   const at = await db.one("money_keys", `scope=eq.${q(SWEEP)}&select=key`).catch(() => null);
   const after = at && isUuid(at.key) ? at.key : null;
@@ -2127,6 +2132,7 @@ export async function markCountedParts() {
     for (const m of some) {
       const mine = ls.filter(l => l.milestone_id === m.id && l.order_id === m.order_id);
       if (!mine.length || mine.reduce((a, l) => a + nz(l.amount_cents), 0) < nz(m.amount_cents)) continue;   // (paid in pieces: once all of it is in)
+      if (timeUp()) return marked;                                                     // (the rest the next time they are looked at)
       const c = await db.contract(m.order_id).catch(() => null);
       if (c && await partPaid(c, m.id, mine[0].provider_ref).catch(e => { console.error("marking a counted part", m.id, e && e.message); return false; })) marked++;
     }
@@ -2996,6 +3002,7 @@ const isShortNote = (n) => n.startsWith('part "') && n.includes(SHORT_SAYS);
 const shortPartOf = (n) => (isShortNote(n) && (/ \(part ([0-9a-f-]{36})\)$/.exec(n) || [])[1]) || null;
 export async function noteShortPart(c, m) {
   if (!c || !m || owedCents(c) >= MIN_TOPUP_CENTS || !(nz(m.amount_cents) > heldCents(c))) return;
+  if (hasNote(c.money_error, n => shortPartOf(n) === m.id)) return;                                 // the Order says it already
   const scope = `short_part:${m.id}`;
   if (!(await claimScope(scope).catch(() => false))) return;
   const cur = String(c.currency || "").toUpperCase(), amt = (x) => `${(nz(x) / 100).toFixed(2)} ${cur}`;
@@ -3098,14 +3105,16 @@ export async function announceDecision(c, at = null) {
 }
 // The hourly run: Cuvori's decisions of the last 7 days not told yet (the database refused it at the time, and the decision
 // was carried out all the same) are told now, once.
-export async function tellDecisions() {
+export async function tellDecisions(timeUp = () => false) {
   const since = q(new Date(Date.now() - 7 * 86400e3).toISOString());
   const evs = (await db.select("order_events", `event=eq.decision&created_at=gt.${since}&select=order_id,data&order=created_at.desc&limit=200`)) || [];
+  // (which ones were told is read 50 at a time, and each one looks at the clock; check of 27 December 2026)
+  const all = evs.filter(e => e && e.data && typeof e.data.attempt === "string" && e.data.attempt && isUuid(e.order_id)).map(e => ({ e, attempt: e.data.attempt, scope: `decision_told:${e.order_id}:${e.data.attempt}` })), said = new Set();
+  for (let i = 0; i < all.length; i += 50)
+    for (const r of ((await db.select("money_keys", `scope=in.(${all.slice(i, i + 50).map(x => q(x.scope)).join(",")})&select=scope`)) || [])) said.add(r.scope);
   let told = 0;
-  for (const e of evs) {
-    const attempt = e && e.data && typeof e.data.attempt === "string" ? e.data.attempt : "";
-    if (!attempt || !isUuid(e.order_id)) continue;
-    if (await db.one("money_keys", `scope=eq.${q(`decision_told:${e.order_id}:${attempt}`)}&select=scope`)) continue;
+  for (const { e, attempt } of all.filter(x => !said.has(x.scope))) {
+    if (timeUp()) break;
     const c = await db.contract(e.order_id).catch(() => null);
     // only a decision carried out (the Order closed by it): one still under way, or put back to the admin, is told by the
     // step that carries it out, and one replaced before that never (check of 8 November: the hourly run told a 'release'
@@ -4068,7 +4077,7 @@ export async function retryLateRefunds(timeUp = () => false, once = null) {
     if (!s || !isPi(s.payment_intent)) { failed.push({ id: row.scope, why: "late payment: unreadable reminder" }); continue; }
     if (s.mode && STRIPE_MODE && s.mode !== STRIPE_MODE) continue;                   // paid in the other mode: these keys cannot refund it (kept for when they can)
     const watch = s.state === "watch";
-    if (watch && !(Date.parse(s.watch_until) > Date.now())) { await db.remove("money_keys", `scope=eq.${q(row.scope)}`).catch(() => {}); await retryDone("late", s.payment_intent, st); continue; }   // 180 days: the watch ends
+    if (watch && !(Date.parse(s.watch_until) > Date.now())) { if (timeUp()) { waiting++; continue; } await db.remove("money_keys", `scope=eq.${q(row.scope)}`).catch(() => {}); await retryDone("late", s.payment_intent, st); continue; }   // 180 days: the watch ends
     if (watch && Date.now() - Date.parse(s.checked_at) < 86400e3) continue;          // once a day
     if (!retryDue(st)) continue;                                                     // failed for a day already: its next try is later
     if (timeUp()) { waiting++; continue; }
