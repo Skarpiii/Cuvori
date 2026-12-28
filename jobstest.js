@@ -148,5 +148,5 @@ const mock=fs.readFileSync((process.env.TARGET?require('path').resolve(process.e
   }
   await p.click('#langBtn'); await p.click('#langPop [data-lang="en"]');
   } catch(e){ log.push('EXCEPTION '+e.message.split('\n')[0]); await p.screenshot({path:'shots/jobs-fail.png'}); }
-  await b.close(); console.log(log.join('\n')); console.log(errs.length?('ERRORS:\n'+errs.join('\n')):'no page errors');
+  await b.close(); console.log(log.join('\n')); console.log(errs.length?('ERRORS:\n'+errs.join('\n')):'no page errors'); process.exit(errs.length||log.some(l=>!l.startsWith('PASS'))?1:0);   // broken off half-way, or an error in the page: failed
 })();

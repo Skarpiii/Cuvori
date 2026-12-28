@@ -14,6 +14,9 @@ const log=[]; const ok=(c,m)=>log.push((c?'PASS ':'FAIL ')+m);
   const url='file://'+(process.env.TARGET?require('path').resolve(process.env.TARGET):process.cwd())+'/index.html';   // the copy under test (TARGET), else the folder it is started in
   try {
   await p.goto(url); await p.waitForTimeout(500);
+  // what the server is asked: redeem_invite, and whether anybody is still signed in there
+  await p.evaluate(()=>{ const sb=window.__sb, rpc=sb.rpc.bind(sb); window.__asked=[]; sb.rpc=(f,a)=>{ window.__asked.push(f+' '+((a&&a.code)||'')); return rpc(f,a); }; });
+  const asked=(code)=>p.evaluate(c=>window.__asked.filter(x=>x==='redeem_invite '+c).length,code), atServer=()=>p.evaluate(async()=>!!(await window.__sb.auth.getSession()).data.session);
   ok(await p.locator('#demoBanner').isHidden(),'real mode: demo banner hidden');
   ok(await p.locator('#signInBtn').isVisible() && await p.locator('#createAccountBtn').isVisible(),'signed out: Sign in + Create account visible');
   ok(await p.locator('.account-btn').isHidden(),'signed out: Account button hidden');
@@ -35,14 +38,15 @@ const log=[]; const ok=(c,m)=>log.push((c?'PASS ':'FAIL ')+m);
   ok(await p.locator('#page-create-account').evaluate(e=>e.classList.contains('active')) && await p.locator('[data-auth-pane="signup"]').isVisible(),'"Sign up with e-mail" opens the sign-up form');
   ok(await p.locator('[data-auth-social="google"]').count()===1 && await p.locator('[data-auth-social="facebook"]').isHidden(),'the sign-up page offers Google too; the Facebook button stays hidden while facebookLogin is off');
   // sign up
-  await p.fill('#suName','Egis'); await p.fill('#suEmail','egis@example.com'); await p.fill('#suPass','short'); await p.click('[data-auth-signup]'); await p.waitForTimeout(200);
-  ok((await p.locator('.toast').last().textContent()).includes('8 characters'),'short password rejected');
+  await p.fill('#suName','Egis'); await p.fill('#suEmail','egis@example.com'); await p.fill('#suPass','1234567'); await p.click('[data-auth-signup]'); await p.waitForTimeout(200);
+  ok((await p.locator('.toast').last().textContent()).includes('8 characters') && !await atServer(),'a password of 7 characters rejected');
   await p.fill('#suPass','longpassword1'); await p.click('[data-auth-signup]'); await p.waitForTimeout(300);
   ok((await p.locator('.toast').last().textContent()).toLowerCase().includes('agree'),'sign up refused until the rules are agreed to');
   await p.check('#suAgree'); await p.click('[data-auth-signup]'); await p.waitForTimeout(800);
   ok(await p.locator('#page-account').evaluate(e=>e.classList.contains('active')),'sign up -> account page');
   ok((await p.textContent('#accountName')).trim()==='Egis','account shows real name');
   ok((await p.textContent('#accountRole')).trim()==='Client','new account is a client');
+  ok(await p.evaluate(()=>{ const x=window.__mockdb.profiles.find(y=>y.email==='egis@example.com'); return !!(x && x.rules_version && x.rules_accepted_at); }),'the agreement to the rules is saved with the new account');
   ok(await p.locator('#signInBtn').isHidden() && await p.locator('.account-btn').isVisible(),'signed in: header switches');
   ok(await p.locator('#signOutBtn').isVisible(),'sign out button visible');
   ok(await p.locator('#myProfileBtn').isHidden(),'client: no editor profile button');
@@ -56,15 +60,21 @@ const log=[]; const ok=(c,m)=>log.push((c?'PASS ':'FAIL ')+m);
   // invite -> editor
   await p.goto(url+'#join-editor'); await p.waitForTimeout(300);
   await p.fill('#inviteCode','CUV-AAAA-BBBB'); await p.click('#inviteBtn'); await p.waitForTimeout(300);
-  ok((await p.textContent('#inviteResult')).includes('not valid'),'invalid invite rejected by server');
+  ok((await p.textContent('#inviteResult')).includes('not valid') && await asked('CUV-AAAA-BBBB')===1,'invalid invite rejected by server');
   await p.fill('#inviteCode','CUV-2026-EDIT'); await p.click('#inviteBtn'); await p.waitForTimeout(500);
-  ok((await p.textContent('#inviteResult')).includes('Invite accepted'),'valid invite accepted by server');
+  ok((await p.textContent('#inviteResult')).includes('Invite accepted') && await asked('CUV-2026-EDIT')===1,'valid invite accepted by server');
+  // 0.9 s later the page opens the profile form by itself, over everything: waited for, then closed. (Check of 28 December 2026: on a busy
+  // machine it came up over the Sign out button, the last checks never ran, and the run was called passed.)
+  await p.waitForFunction(()=>document.querySelector('#modalRoot').innerText.includes('Edit profile'),null,{timeout:20000}).catch(()=>{});
+  ok((await p.textContent('#modalRoot')).includes('Edit profile'),'…and the profile form opens by itself');
+  await p.evaluate(()=>{ document.querySelector('#modalRoot').innerHTML=''; });
   await p.goto(url+'#account'); await p.waitForTimeout(300);
   ok((await p.textContent('#accountRole')).trim()==='Editor','role is now Editor');
   ok(await p.locator('#myProfileBtn').isVisible(),'editor: My editor profile button');
   // sign out / sign in with wrong then right password
   await p.click('#signOutBtn'); await p.waitForTimeout(400);
-  ok(await p.locator('#signInBtn').isVisible(),'signed out again');
+  ok(await p.locator('#signInBtn').isVisible() && !await atServer(),'signed out again, at the server too');
+  ok((await p.textContent('#accountRole')).trim()==='Client','…and nothing of the freelancer role is left on the page');
   await p.click('#signInBtn'); await p.waitForTimeout(300);
   ok(await p.locator('[data-auth-pane="signin"]').isVisible(),'Sign in button opens sign-in pane');
   await p.fill('#siEmail','egis@example.com'); await p.fill('#siPass','wrong'); await p.click('[data-auth-signin]'); await p.waitForTimeout(300);
@@ -78,5 +88,5 @@ const log=[]; const ok=(c,m)=>log.push((c?'PASS ':'FAIL ')+m);
   ok((await p.locator('.toast').last().textContent()).includes('already exists'),'duplicate email message');
   await p.screenshot({path:'shots/auth.png'});
   } catch(e){ log.push('EXCEPTION '+e.message.split('\n')[0]); await p.screenshot({path:'shots/auth-fail.png'}); }
-  await b.close(); console.log(log.join('\n')); console.log(errs.length?('ERRORS:\n'+errs.join('\n')):'no page errors');
+  await b.close(); console.log(log.join('\n')); console.log(errs.length?('ERRORS:\n'+errs.join('\n')):'no page errors'); process.exit(errs.length||log.some(l=>!l.startsWith('PASS'))?1:0);   // broken off half-way, or an error in the page: failed
 })();
