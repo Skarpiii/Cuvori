@@ -10,16 +10,18 @@ r=0
 # that is already here is never replaced: the kit is a snapshot from 19 September, and many of its files have newer
 # versions in the repo (page code, the page tests, the test backend, the payment tests, the database runner, this file).
 tar --skip-old-files -xzf tests/test-kit.tar.gz || { echo "could not unpack tests/test-kit.tar.gz"; r=1; }
-# A check that opens the page passes only when it ran to the end (exit code 0), printed PASS lines and no FAIL or
-# CRASH line: a check that stops half-way, or prints nothing, is a failure, never a quiet pass. Its output is given to grep
+# A check that opens the page passes only when it ran to the end (exit code 0), printed PASS lines and no FAIL, CRASH,
+# EXCEPTION or ERRORS: line: a check that stops half-way, or prints nothing, or whose page threw an error, is a failure, never a
+# quiet pass (check of 28 December 2026: EXCEPTION and ERRORS: were let through, so with an invisible invite button realtest.js
+# stopped after 4 of its 405 checks and the full run said it had passed). Its output is given to grep
 # with "<<<", so grep reads it from bash, never "echo | grep -q": with pipefail, grep -q stopped at the first match, and the
 # echo it cut off made the check fail (check of 15 December 2026: a long page test that passed was said to have failed on a
 # busy machine, and a FAIL near the start of a long output was let through). A check that fails shows its last 30 lines and
 # keeps its whole output in a file (main's run of 15 December 2026 kept only "}" and "Node.js v22" of a crash).
 page() { local out code keep; out=$(timeout 1800 node "$@" 2>&1); code=$?; grep -v '^\s*$' <<< "$out" | tail -2
-  if [ $code -ne 0 ] || grep -qE '^(FAIL|CRASH)' <<< "$out" || ! grep -q '^PASS' <<< "$out"; then
+  if [ $code -ne 0 ] || grep -qE '^(FAIL|CRASH|EXCEPTION|ERRORS:)' <<< "$out" || ! grep -q '^PASS' <<< "$out"; then
     keep=$(mktemp "${TMPDIR:-/tmp}/cuvori-failed-$(basename "$1").XXXXXX") && printf '%s\n' "$out" > "$keep"
-    echo "FAILED (exit $code): $(grep -E '^(FAIL|CRASH)' <<< "$out" | head -3 | tr '\n' ' ')"
+    echo "FAILED (exit $code): $(grep -E '^(FAIL|CRASH|EXCEPTION|ERRORS:)' <<< "$out" | head -3 | tr '\n' ' ')"
     echo "-- its last 30 lines (the whole output: $keep):"; grep -v '^\s*$' <<< "$out" | tail -30; r=1; fi; }
 echo "== CSP";            python3 tools/csp.py index.html --check || r=1
 echo "== database attacks"; bash tests/db/start-pg.sh >/dev/null; out=$(EXTRA="schema_v9.sql schema_v10.sql schema_v11.sql schema_v12.sql schema_v13.sql schema_v14.sql schema_v15.sql professions_seed.sql schema_v16.sql schema_v17.sql professions_seed.sql schema_v18.sql schema_v19.sql schema_v20.sql schema_v21.sql schema_v22.sql schema_v23.sql schema_v24.sql schema_v25.sql schema_v26.sql schema_v27.sql schema_v28.sql schema_v29.sql schema_v30.sql schema_v31.sql schema_v32.sql schema_v33.sql schema_v34.sql schema_v35.sql schema_v36.sql schema_v37.sql schema_v38.sql schema_v39.sql schema_v40.sql schema_v41.sql schema_v42.sql schema_v43.sql schema_v44.sql schema_v45.sql schema_v46.sql schema_v47.sql schema_v48.sql schema_v49.sql schema_v50.sql schema_v51.sql schema_v52.sql schema_v53.sql schema_v54.sql schema_v55.sql schema_v56.sql" MIGRATE="migrate_v15.sql" bash tests/db/run.sh | tail -1); echo "$out"; echo "$out" | grep -q ' 0 failed' || r=1
@@ -152,6 +154,8 @@ echo "== galleries";        page galtest.js
 echo "== checks of 14 and 16 November 2026 (one swipe moves one video: on a phone, also where the browser would go on, and on a trackpad)"; page tests/phone-swipe.js
 echo "== auth";             page authtest.js
 echo "== oauth return";     page tests/oauth-return.js
+echo "== check of 28 December 2026 on the page (signing up: 'I agree' is saved for the person who ticked it and nobody is asked twice; signing out holds in this browser also without a connection; passwords from 8 characters)"; page tests/sign-up-page.js
+echo "== check of 28 December 2026 (a page test that breaks off, or whose page throws an error, never passes; authtest.js on a slow machine)"; out=$(node tests/attack-check-dec28.mjs 2>/dev/null | tail -1); echo "$out"; echo "$out" | grep -q "^0 vulnerable" || r=1
 echo "== the new prices on the page"; page pricing-page.js
 echo "== Orders at the new prices on the page (Order screen, admin panel)"; page tests/plan2-page.js
 echo "== check of 20 November 2026 (what the Order says about its money: a payout that waits for the freelancer's Stripe setup or for Cuvori, payout and chargeback times, one copy of the texts)"; page tests/money-notes.js
