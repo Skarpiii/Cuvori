@@ -291,6 +291,11 @@ const mock=fs.readFileSync((process.env.TARGET?require('path').resolve(process.e
   await p.goto(url+'#account'); await p.waitForTimeout(600);
   ok(await p.locator('.reco-card').count()===1,'editor gets 9-day reminder based on real messages');
   ok((await p.textContent('.reco-card')).includes('Jonas'),'reminder names the real client');
+  // somebody who is no freelancer any more is not reminded, whatever they sent before
+  await p.goto(url+'#account'); await p.waitForTimeout(300); await p.click('#signOutBtn'); await p.waitForTimeout(400); await p.evaluate(()=>{ window.__mockdb.profiles.find(x=>x.email==='maya@test.com').role='client'; });
+  await p.click('#signInBtn'); await p.waitForTimeout(300); await p.fill('#siEmail','maya@test.com'); await p.fill('#siPass','password123'); await p.click('[data-auth-signin]'); await p.waitForTimeout(1200); await p.goto(url+'#account'); await p.waitForTimeout(600);
+  ok((await p.textContent('#accountRole')).trim()==='Client' && await p.locator('.reco-card').count()===0,'the same person without the freelancer role gets no reminder');
+  await p.evaluate(()=>{ window.__mockdb.profiles.find(x=>x.email==='maya@test.com').role='editor'; });
   // back to the client for the checks that follow
   await p.goto(url+'#account'); await p.waitForTimeout(300); await p.click('#signOutBtn'); await p.waitForTimeout(400);
   await p.click('#signInBtn'); await p.waitForTimeout(300); await p.fill('#siEmail','jonas@test.com'); await p.fill('#siPass','password123'); await p.click('[data-auth-signin]'); await p.waitForTimeout(1200);
@@ -1198,5 +1203,5 @@ const mock=fs.readFileSync((process.env.TARGET?require('path').resolve(process.e
   await p.evaluate(()=>document.querySelector('#modalRoot').innerHTML='');
   await p.screenshot({path:'shots/rules.png'});
   } catch(e){ log.push('EXCEPTION '+e.message.split('\n')[0]); await p.screenshot({path:'shots/real-fail.png'}); }
-  await b.close(); console.log(log.join('\n')); console.log(errs.length?('ERRORS:\n'+errs.join('\n')):'no page errors');
+  await b.close(); console.log(log.join('\n')); console.log(errs.length?('ERRORS:\n'+errs.join('\n')):'no page errors'); process.exit(errs.length||log.some(l=>!l.startsWith('PASS'))?1:0);   // broken off half-way, or an error in the page: failed
 })();

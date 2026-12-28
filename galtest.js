@@ -126,5 +126,5 @@ async function arrows(p, sel){ return p.evaluate(s=>{const c=document.querySelec
   ma=await arrows(m,'#viewerCar'); ok(!ma.prev&&ma.next,'mobile viewer: arrows at first video');
   await m.screenshot({path:'shots/g-mobile-viewer.png'});
   await b.close();
-  console.log(log.join('\n')); console.log(errs.length?('ERRORS:\n'+errs.join('\n')):'no page errors');
+  console.log(log.join('\n')); console.log(errs.length?('ERRORS:\n'+errs.join('\n')):'no page errors'); process.exit(errs.length||log.some(l=>!l.startsWith('PASS'))?1:0);   // broken off half-way, or an error in the page: failed
 })();

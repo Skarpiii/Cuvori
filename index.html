@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-msf1n3/iUG58f3VkqxM7wZVJNke9KhZI1tUIaMdwiHE=' 'sha256-DQHfHxxdTF0o+kFqOQ1UZBH8CXDMjMLFfDpRpPAGx9s=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://main--cuvori.netlify.app https://cuvori.netlify.app https://tnxujwlfatcvxzevllfr.supabase.co wss://tnxujwlfatcvxzevllfr.supabase.co; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-msf1n3/iUG58f3VkqxM7wZVJNke9KhZI1tUIaMdwiHE=' 'sha256-v4lfOeiy66NC6S3LTPP8n75vLS6H3v9/fUEad+4ANPw=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://main--cuvori.netlify.app https://cuvori.netlify.app https://tnxujwlfatcvxzevllfr.supabase.co wss://tnxujwlfatcvxzevllfr.supabase.co; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="Cuvori — commission-free marketplace for editors, videographers and photographers." />
@@ -4413,10 +4413,10 @@
     if(!name||!email||!pass){ toast(t("a_fillAll")); return; }
     if(pass.length<8){ toast(t("a_passShort")); return; }
     const agreed=$("#suAgree"); if(agreed && !agreed.checked){ $("#authNotice").innerHTML=`<div class="notice">${escapeHtml(t("ra_must"))}</div>`; toast(t("ra_must")); return; }
-    state.rulesAgreedAtSignup=true;
+    state.rulesAgreedAtSignup=email.toLowerCase();        // saved once that person is signed in (maybeAskRules)
     if(!REAL){ toast(t("p_welcomeToast")); route("account"); return; }
     const { data, error } = await sb.auth.signUp({ email, password:pass, options:{ data:{ first_name:name } } });
-    if(error){ toast(authError(error)); return; }
+    if(error){ state.rulesAgreedAtSignup=""; toast(authError(error)); return; }
     if(data.session){ await refreshAuth(); toast(t("p_welcomeToast")); route("account"); }
     else { $("#authNotice").innerHTML=`<div class="notice success">${t("a_checkEmail")}</div>`; }
   }
@@ -4428,8 +4428,15 @@
     if(error){ toast(authError(error)); return; }
     await refreshAuth(); toast(t("a_welcomeBack")); route("account");
   }
+  // Signed out in this browser whatever the connection does. With a session that had run out and Supabase out of reach the library keeps it
+  // (after 26 seconds), and the next visitor on that computer was signed in as this person: check of 28 December 2026. So it is taken
+  // away here when the library reports an error or takes longer than 5 seconds.
+  async function signOutHere(){
+    const r=await Promise.race([sb.auth.signOut().catch(e=>({ error:e||true })), new Promise(x=>setTimeout(()=>x({ error:true }),5000))]);
+    if(r&&r.error) try{ Object.keys(localStorage).filter(k=>/^sb-.+-auth-token/.test(k)).forEach(k=>localStorage.removeItem(k)); }catch(e){}
+  }
   async function doSignOut(){
-    if(REAL){ await sb.auth.signOut(); state.auth.session=null; state.auth.profile=null; state.openChats.forEach(w=>w.remove()); state.openChats.clear(); Object.values(state.chatSubs||{}).forEach(ch=>sb.removeChannel(ch)); state.chatSubs={}; state.convs={}; state.lastUpdates={}; renderContacts(); Object.keys(PROFILES).forEach(k=>{ if(k.startsWith("u:") && !PROFILES[k].is_public) delete PROFILES[k]; }); }
+    if(REAL){ await signOutHere(); rulesForget(); state.auth.session=null; state.auth.profile=null; state.openChats.forEach(w=>w.remove()); state.openChats.clear(); Object.values(state.chatSubs||{}).forEach(ch=>sb.removeChannel(ch)); state.chatSubs={}; state.convs={}; state.lastUpdates={}; renderContacts(); Object.keys(PROFILES).forEach(k=>{ if(k.startsWith("u:") && !PROFILES[k].is_public) delete PROFILES[k]; }); }
     applyAuthUI(); closeMobileMenu(); toast(t("a_signedOut")); route("home");
   }
   async function doReset(email){
@@ -4484,6 +4491,7 @@
       sb.auth.onAuthStateChange(async (event, session)=>{
         state.auth.session=session;
         if(event==="PASSWORD_RECOVERY"){ await loadProfile(); applyAuthUI(); newPasswordModal(); return; }
+        if(event==="SIGNED_OUT") rulesForget();
         if(event==="SIGNED_IN"||event==="USER_UPDATED"||event==="SIGNED_OUT"){ await loadProfile(); applyAuthUI(); if(event!=="TOKEN_REFRESHED") loadRealData(); if(event==="SIGNED_IN"){ afterAuthResume(); if(typeof maybeAskRules==="function") maybeAskRules(); } }
       });
     } else {
@@ -6911,12 +6919,12 @@
   }
 
   // ----- agreeing to the rules -----
-  function rulesAccepted(){ const p=state.auth&&state.auth.profile; return !!(p && p.rules_version===RULES_VERSION); }
+  function rulesAccepted(){ const p=state.auth&&state.auth.profile; return !!(p && (p.rules_version===RULES_VERSION || (state.rulesSavedFor && p.id===state.rulesSavedFor))); }
   async function acceptRules(){
     if(!REAL){ toast(t("ra_accepted")); return true; }
-    const { data, error } = await sb.rpc("accept_rules",{ v:RULES_VERSION });
+    const me=myId(), { data, error } = await sb.rpc("accept_rules",{ v:RULES_VERSION });
     if(error||data!=="ok"){ toast(errText(error,data)); return false; }
-    if(state.auth.profile) state.auth.profile.rules_version=RULES_VERSION;
+    state.rulesSavedFor=me;                              // (a profile read just before this was saved does not say it yet)
     toast(t("ra_accepted")); return true;
   }
   function rulesModal(){
@@ -6933,11 +6941,16 @@
         $("#raLater",root).addEventListener("click",()=>{ closeModal(); state.rulesAsking=false; route("rules"); });
       });
   }
+  function rulesForget(){ state.rulesAsking=false; state.rulesSavedFor=null; }   // signed out: the next person is looked at afresh
+  // Agreed to on the sign-up form: saved for the person it was ticked for, whoever closed the window before, and not asked again while
+  // it is being saved; when that fails they are asked. Anybody else is asked in the window, nobody agrees for them. (Check of 28 December
+  // 2026: after somebody else had closed the window it was not saved, and most new people were asked again seconds after agreeing.)
   function maybeAskRules(){
-    if(!REAL || !signedIn() || !state.auth.profile) return;
-    if(rulesAccepted() || state.rulesAsking) return;
-    if(state.rulesAgreedAtSignup){ state.rulesAgreedAtSignup=false; acceptRules(); return; }
-    setTimeout(rulesModal, 400);
+    if(!REAL || !signedIn() || !state.auth.profile || rulesAccepted()) return;
+    const mail=String(state.auth.session.user.email||"").toLowerCase();
+    if(mail && state.rulesAgreedAtSignup===mail){ state.rulesAgreedAtSignup=""; state.rulesSaving=true; acceptRules().catch(()=>false).then(()=>{ state.rulesSaving=false; maybeAskRules(); }); return; }
+    if(state.rulesAsking || state.rulesSaving) return;
+    setTimeout(()=>{ if(signedIn() && !rulesAccepted()) rulesModal(); }, 400);
   }
 
   // ----- reporting a problem -----
