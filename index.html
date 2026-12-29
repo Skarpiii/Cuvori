@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-msf1n3/iUG58f3VkqxM7wZVJNke9KhZI1tUIaMdwiHE=' 'sha256-v4lfOeiy66NC6S3LTPP8n75vLS6H3v9/fUEad+4ANPw=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://main--cuvori.netlify.app https://cuvori.netlify.app https://tnxujwlfatcvxzevllfr.supabase.co wss://tnxujwlfatcvxzevllfr.supabase.co; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-msf1n3/iUG58f3VkqxM7wZVJNke9KhZI1tUIaMdwiHE=' 'sha256-eLOhMbdsh1xSdVTURdnXeQmXdg1tSuk7V7tdGZ9m/RQ=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://main--cuvori.netlify.app https://cuvori.netlify.app https://tnxujwlfatcvxzevllfr.supabase.co wss://tnxujwlfatcvxzevllfr.supabase.co; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="Cuvori — commission-free marketplace for editors, videographers and photographers." />
@@ -1546,6 +1546,9 @@
   "use strict";
   // Never run inside someone else's frame (clickjacking)
   if (window.top !== window.self) { try { window.top.location.replace(window.self.location.href); } catch (e) { document.documentElement.innerHTML = ""; } return; }
+  // A visitor whose browser blocks all cookies: every look at its storage fails there, and this script stopped at its first line, so no
+  // button on the site worked (check of 28 December 2026). The page then keeps those few things itself, until it is closed.
+  try { localStorage.getItem("x"); } catch (e) { Object.defineProperty(window,"localStorage",{ value:Object.create({ getItem(k){ return Object.hasOwn(this,k)?this[k]:null; }, setItem(k,v){ this[k]=String(v); }, removeItem(k){ delete this[k]; } }) }); }
 
   const state = {
     language: localStorage.getItem("cuvoriLanguage") || detectLanguage(),
@@ -4272,6 +4275,20 @@
   for(const code in T_AUTH){ if(T[code]) Object.assign(T[code], T_AUTH[code]); }
 
   const CFG = window.CUVORI_CONFIG || {};
+  // ---- the session as this browser keeps it (written by the library under "sb-…-auth-token", shared by every tab) ----
+  // LEAVING: whose session is to go, from the moment they press "Sign out" until it is gone. A browser closed in between kept it, and the
+  // next visitor on that computer was signed in as them (check of 28 December 2026): it is taken away here, before anything is read.
+  const LEAVING="cuvori_leaving", SESSION_KEY=/^sb-.+-auth-token$/;
+  function browserKeeps(f){ try{ return f(localStorage); }catch(e){ return null; } }
+  function storedUser(){   // whose session it is: "" none, "?" can't be read, null: this browser keeps nothing
+    return browserKeeps(ls=>{ const k=Object.keys(ls).find(k=>SESSION_KEY.test(k)); if(!k) return ""; try{ return JSON.parse(ls.getItem(k)).user.id||"?"; }catch(e){ return "?"; } });
+  }
+  function dropSession(id){   // never the session of somebody who has signed in since
+    const u=storedUser(); if(!u || (u!=="?" && u!==id)) return;
+    browserKeeps(ls=>Object.keys(ls).filter(k=>/^sb-.+-auth-token/.test(k)).forEach(k=>ls.removeItem(k)));
+  }
+  function leaving(id){ browserKeeps(ls=>id?ls.setItem(LEAVING,id):ls.removeItem(LEAVING)); }
+  { const id=browserKeeps(ls=>ls.getItem(LEAVING)); if(id){ dropSession(id); leaving(""); } }
   const sb = (window.supabase && CFG.supabaseUrl && CFG.supabaseAnonKey) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey) : null;
   const REAL = !!sb;
   state.auth = { session:null, profile:null };
@@ -4393,7 +4410,7 @@
   async function refreshAuth(){
     if(!REAL) { applyAuthUI(); return; }
     const { data } = await sb.auth.getSession();
-    state.auth.session = data.session;
+    state.auth.session = data.session; sessionStillKept();
     await loadProfile();
     applyAuthUI();
     loadRealData();
@@ -4417,6 +4434,7 @@
     if(!REAL){ toast(t("p_welcomeToast")); route("account"); return; }
     const { data, error } = await sb.auth.signUp({ email, password:pass, options:{ data:{ first_name:name } } });
     if(error){ state.rulesAgreedAtSignup=""; toast(authError(error)); return; }
+    $("#suPass").value="";
     if(data.session){ await refreshAuth(); toast(t("p_welcomeToast")); route("account"); }
     else { $("#authNotice").innerHTML=`<div class="notice success">${t("a_checkEmail")}</div>`; }
   }
@@ -4424,20 +4442,41 @@
     const email=$("#siEmail").value.trim(), pass=$("#siPass").value;
     if(!email||!pass){ toast(t("a_fillAll")); return; }
     if(!REAL){ toast(t("p_welcomeToast")); route("account"); return; }
+    leaving("");
     const { error } = await sb.auth.signInWithPassword({ email, password:pass });
     if(error){ toast(authError(error)); return; }
+    $("#siPass").value="";
     await refreshAuth(); toast(t("a_welcomeBack")); route("account");
   }
   // Signed out in this browser whatever the connection does. With a session that had run out and Supabase out of reach the library keeps it
   // (after 26 seconds), and the next visitor on that computer was signed in as this person: check of 28 December 2026. So it is taken
   // away here when the library reports an error or takes longer than 5 seconds.
   async function signOutHere(){
+    const id=myId(); leaving(id);
     const r=await Promise.race([sb.auth.signOut().catch(e=>({ error:e||true })), new Promise(x=>setTimeout(()=>x({ error:true }),5000))]);
-    if(r&&r.error) try{ Object.keys(localStorage).filter(k=>/^sb-.+-auth-token/.test(k)).forEach(k=>localStorage.removeItem(k)); }catch(e){}
+    if(r&&r.error) dropSession(id);
+    leaving("");
   }
   async function doSignOut(){
-    if(REAL){ await signOutHere(); rulesForget(); state.auth.session=null; state.auth.profile=null; state.openChats.forEach(w=>w.remove()); state.openChats.clear(); Object.values(state.chatSubs||{}).forEach(ch=>sb.removeChannel(ch)); state.chatSubs={}; state.convs={}; state.lastUpdates={}; renderContacts(); Object.keys(PROFILES).forEach(k=>{ if(k.startsWith("u:") && !PROFILES[k].is_public) delete PROFILES[k]; }); }
+    if(state.signingOut) return; state.signingOut=true;      // (pressed again: the library must not be asked once more, that would sign out whoever signs in next)
+    try{ if(REAL) await signOutHere(); leavePage(); }finally{ state.signingOut=false; }
+  }
+  // Nothing of the person stays on the page: chats, contacts, the forms they filled in, their own profile. (Check of 28 December 2026: the
+  // e-mail and the password stayed in the form, so the next person pressed "Sign in" twice and was signed in as them.)
+  function leavePage(){
+    if(REAL){ rulesForget(); state.auth.session=null; state.auth.profile=null; state.openChats.forEach(w=>w.remove()); state.openChats.clear(); Object.values(state.chatSubs||{}).forEach(ch=>sb.removeChannel(ch)); state.chatSubs={}; state.convs={}; state.lastUpdates={}; renderContacts(); Object.keys(PROFILES).forEach(k=>{ if(k.startsWith("u:") && !PROFILES[k].is_public) delete PROFILES[k]; });
+      state.currentProfile=null; $$("#page-account,#page-create-account,#page-settings,#page-contracts,#page-profile,#page-join-editor,#page-post-job").forEach(clearForms); $("#authNotice").innerHTML="";
+      $("#adminBody").innerHTML=""; refreshOrdersPage(); }
     applyAuthUI(); closeMobileMenu(); toast(t("a_signedOut")); route("home");
+  }
+  function clearForms(box){ $$("input,textarea",box).forEach(i=>{ if(i.type==="checkbox"||i.type==="radio") return; i.value=""; }); if($("#suAgree")) $("#suAgree").checked=false; }
+  // Signed out in another tab: this one goes too. The library says so in every tab, except when it could not reach Supabase, and never to a
+  // tab that was asleep; then the browser itself shows it (its session is gone, or somebody else's). Supabase is not asked from here:
+  // somebody may have signed in since, and would be signed out.
+  function leftElsewhere(){ if(REAL && signedIn() && !state.signingOut){ closeModal(); leavePage(); } }
+  function sessionStillKept(){
+    const u=storedUser(), me=myId(); if(!me || u===null || u==="?") return;
+    if(u===me) state.sessionKept=me; else if(state.sessionKept===me) leftElsewhere();
   }
   async function doReset(email){
     if(!REAL){ toast(t("p_resetSent")); return; }
@@ -4488,10 +4527,17 @@
     $("#saveProfileBtn").addEventListener("click",doSaveProfile);
     if(REAL){
       $("#demoBanner")?.classList.add("hidden");
+      window.addEventListener("storage",e=>{
+        if(e.key!==LEAVING){ if(e.key===null||SESSION_KEY.test(e.key)) sessionStillKept(); return; }
+        const id=e.newValue; if(!id || id!==myId()) return;
+        leftElsewhere(); setTimeout(()=>{ if(browserKeeps(ls=>ls.getItem(LEAVING))===id){ dropSession(id); leaving(""); } },6000);   // the other tab was closed before it was done
+      });
+      document.addEventListener("visibilitychange",()=>{ if(!document.hidden) sessionStillKept(); });
+      window.addEventListener("pageshow",sessionStillKept);
       sb.auth.onAuthStateChange(async (event, session)=>{
-        state.auth.session=session;
+        if(event==="SIGNED_OUT" || (session && signedIn() && session.user.id!==myId())) leftElsewhere();   // (or somebody else has signed in)
+        state.auth.session=session; sessionStillKept();
         if(event==="PASSWORD_RECOVERY"){ await loadProfile(); applyAuthUI(); newPasswordModal(); return; }
-        if(event==="SIGNED_OUT") rulesForget();
         if(event==="SIGNED_IN"||event==="USER_UPDATED"||event==="SIGNED_OUT"){ await loadProfile(); applyAuthUI(); if(event!=="TOKEN_REFRESHED") loadRealData(); if(event==="SIGNED_IN"){ afterAuthResume(); if(typeof maybeAskRules==="function") maybeAskRules(); } }
       });
     } else {
