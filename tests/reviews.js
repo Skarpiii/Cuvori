@@ -45,6 +45,7 @@ async function seed(p, completedDaysAgo) {
 }
 const shut = p => p.evaluate(() => { const m = document.querySelector('#modalRoot'); if (m) m.innerHTML = ''; });
 const openOrd = async p => { await shut(p); await p.evaluate(() => { location.hash = '#orders'; }); await p.waitForTimeout(700);
+  await p.waitForSelector('#contractsList .c-row'); await p.waitForTimeout(150); await shut(p);   // (a freelancer with a finished job is asked there whether they are free now)
   await p.click('#contractsList .c-row'); await p.waitForTimeout(800); };
 const modalText = p => p.textContent('.modal-body');
 
