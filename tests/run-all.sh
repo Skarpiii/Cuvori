@@ -155,7 +155,9 @@ echo "== checks of 14 and 16 November 2026 (one swipe moves one video: on a phon
 echo "== auth";             page authtest.js
 echo "== oauth return";     page tests/oauth-return.js
 echo "== check of 28 December 2026 on the page (signing up: 'I agree' is saved for the person who ticked it and nobody is asked twice; signing out holds in this browser also without a connection; passwords from 8 characters)"; page tests/sign-up-page.js
+echo "== check of 29 December 2026 on the page (after signing out nothing of the person comes back or stays hidden in the page; a slow answer never signs out whoever comes next)"; page tests/sign-out-page.js
 echo "== check of 28 December 2026 (a page test that breaks off, or whose page throws an error, never passes; authtest.js on a slow machine)"; out=$(node tests/attack-check-dec28.mjs 2>/dev/null | tail -1); echo "$out"; echo "$out" | grep -q "^0 vulnerable" || r=1
+echo "== check of 29 December 2026 (every rule between a database answer and the ledger line; a save answered with 520 or 544 never written twice)"; out=$(node tests/attack-check-dec29.mjs 2>/dev/null | tail -1); echo "$out"; echo "$out" | grep -q "^0 vulnerable" || r=1
 echo "== the new prices on the page"; page pricing-page.js
 echo "== Orders at the new prices on the page (Order screen, admin panel)"; page tests/plan2-page.js
 echo "== check of 20 November 2026 (what the Order says about its money: a payout that waits for the freelancer's Stripe setup or for Cuvori, payout and chargeback times, one copy of the texts)"; page tests/money-notes.js
