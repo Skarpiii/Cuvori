@@ -969,10 +969,11 @@ export async function orderEvent(c, ev, data, actor) {
 }
 // A ledger line. `same` finds this very line. It is looked for first: a line already there (a step tried again, an earlier
 // save whose answer was lost) is never written again. A save the database refused (it answered, nothing was saved) is looked
-// up and tried again, three tries in all. A save that got no answer (no answer within the 8 seconds, the connection lost, or a
-// gateway's 502 or 504) may still be landing: it is looked for after a pause, and if it is not there it is never saved again
-// at once (check of 13 December 2026: saved again a moment later, a line still being saved was written twice; before schema
-// v56 nothing in the database stops two lines of one payment). Without a way to look it up, or with no answer to the look-up,
+// up and tried again, three tries in all. A save that got no answer (no answer within the 8 seconds, the connection lost, a gateway's
+// 502 or 504, or a code from 520 on: Cloudflare's, and Supabase's own 544, "not completed within the time limit"; the database
+// itself never answers with those) may still be landing: it is looked for after a pause, and if it is not there it is never saved
+// again at once (checks of 13 and 29 December 2026: saved again a moment later, a line still being saved was written twice; before
+// schema v56 nothing in the database stops two lines of one payment). Without a way to look it up, or with no answer to the look-up,
 // it is never saved again blind. True once the line is there; false when it could not be saved: the caller then says so on
 // the Order (the hourly run adds it from Stripe's record: repairFirstLines, repairPayoutLines), or the step stops and is
 // tried again, and looks first.
@@ -986,7 +987,7 @@ export async function ledger(c, row, same) {
     catch (e) {
       console.error("ledger", line.kind, e.message);
       if (!same) return false;
-      const unanswered = !(e && Number.isInteger(e.status)) || e.status === 502 || e.status === 504;
+      const unanswered = !(e && Number.isInteger(e.status)) || e.status === 502 || e.status === 504 || e.status >= 520;
       if (unanswered) await sleep(LEDGER_SETTLE_MS);
       const a = await look();
       if (!a) return false;
