@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-msf1n3/iUG58f3VkqxM7wZVJNke9KhZI1tUIaMdwiHE=' 'sha256-eLOhMbdsh1xSdVTURdnXeQmXdg1tSuk7V7tdGZ9m/RQ=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://main--cuvori.netlify.app https://cuvori.netlify.app https://tnxujwlfatcvxzevllfr.supabase.co wss://tnxujwlfatcvxzevllfr.supabase.co; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-msf1n3/iUG58f3VkqxM7wZVJNke9KhZI1tUIaMdwiHE=' 'sha256-2lTZi+b9zUoc/PYv7i8iEp0ZspyMw6VMi8othkJV0qY=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://main--cuvori.netlify.app https://cuvori.netlify.app https://tnxujwlfatcvxzevllfr.supabase.co wss://tnxujwlfatcvxzevllfr.supabase.co; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="Cuvori — commission-free marketplace for editors, videographers and photographers." />
@@ -4289,7 +4289,21 @@
   }
   function leaving(id){ browserKeeps(ls=>id?ls.setItem(LEAVING,id):ls.removeItem(LEAVING)); }
   { const id=browserKeeps(ls=>ls.getItem(LEAVING)); if(id){ dropSession(id); leaving(""); } }
-  const sb = (window.supabase && CFG.supabaseUrl && CFG.supabaseAnonKey) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey) : null;
+  // What somebody asked for before they signed out never reaches the page afterwards: whatever waits for it simply ends there. (Check of 29
+  // December 2026: an Order or a chat that was still loading opened after "Sign out", in front of the next person.) state.visit counts who is
+  // here: one more each time somebody leaves (leavePage).
+  const GONE=new Promise(()=>{});
+  function stay(p){ const v=state.visit; return Promise.resolve(p).then(x=>v===state.visit?x:GONE, e=>{ if(v!==state.visit) return GONE; throw e; }); }
+  // Every question to Supabase and to the payment functions goes through here (the library is given it as its fetch).
+  function ask(u,o){
+    const url=String(u&&u.url||u);
+    // Signing out is given until state.signOutBy (signOutHere). A later answer took away the session of whoever had signed in by then: check
+    // of 29 December 2026.
+    if(/\/auth\/v1\/logout\b/.test(url)){ const c=new AbortController(); setTimeout(()=>c.abort(),Math.max(0,(state.signOutBy||0)-Date.now())); return fetch(u,{ ...o, signal:c.signal }); }
+    if(/\/auth\/v1\//.test(url)) return fetch(u,o);
+    return stay(fetch(u,o).then(async a=>{ const b=await a.blob(); return new Response([204,205,304].includes(a.status)?null:b,{ status:a.status, statusText:a.statusText, headers:a.headers }); }));   // (read to its end first)
+  }
+  const sb = (window.supabase && CFG.supabaseUrl && CFG.supabaseAnonKey) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { global:{ fetch:ask } }) : null;
   const REAL = !!sb;
   state.auth = { session:null, profile:null };
   // Google/Facebook and password-reset links come back with the tokens in the address (#access_token=…). Supabase reads them a moment
@@ -4339,7 +4353,7 @@
     let a=null; try{ a=JSON.parse(localStorage.getItem("cuvori_afterAuth")||"null"); localStorage.removeItem("cuvori_afterAuth"); }catch(e){}
     if(!a||!a.chat||!signedIn()) return;
     const key=a.chat; const open=()=>{ if(/^u:/.test(key)) openChat(key); };
-    if(REAL){ setTimeout(open, 900); } else open();
+    if(REAL){ stay(new Promise(r=>setTimeout(r,900))).then(open); } else open();
   }
   function displayName(){ const p=state.auth.profile; return (p && (p.first_name||p.email)) || (REAL ? t("a_guest") : "Egidijus"); }
   function initials(){ const n=displayName(); return n.split(/[\s@.]+/).map(x=>x.replace(/[^\p{L}\p{N}]/gu,"")).filter(Boolean).slice(0,2).map(x=>x[0].toUpperCase()).join("") || "C"; }
@@ -4349,7 +4363,7 @@
     const uid=state.auth.session.user.id;
     let { data } = await sb.rpc("my_profile").maybeSingle();
     if(!data){ // trigger may lag on a brand-new account
-      await new Promise(r=>setTimeout(r,600));
+      await stay(new Promise(r=>setTimeout(r,600)));
       ({ data } = await sb.rpc("my_profile").maybeSingle());
     }
     state.auth.profile = data || { id:uid, email:state.auth.session.user.email, first_name:state.auth.session.user.user_metadata?.first_name||"", role:"client" };
@@ -4452,7 +4466,7 @@
   // (after 26 seconds), and the next visitor on that computer was signed in as this person: check of 28 December 2026. So it is taken
   // away here when the library reports an error or takes longer than 5 seconds.
   async function signOutHere(){
-    const id=myId(); leaving(id);
+    const id=myId(); leaving(id); state.signOutBy=Date.now()+4000;
     const r=await Promise.race([sb.auth.signOut().catch(e=>({ error:e||true })), new Promise(x=>setTimeout(()=>x({ error:true }),5000))]);
     if(r&&r.error) dropSession(id);
     leaving("");
@@ -4461,19 +4475,21 @@
     if(state.signingOut) return; state.signingOut=true;      // (pressed again: the library must not be asked once more, that would sign out whoever signs in next)
     try{ if(REAL) await signOutHere(); leavePage(); }finally{ state.signingOut=false; }
   }
-  // Nothing of the person stays on the page: chats, contacts, the forms they filled in, their own profile. (Check of 28 December 2026: the
-  // e-mail and the password stayed in the form, so the next person pressed "Sign in" twice and was signed in as them.)
+  // Nothing of the person stays on the page or hidden in it: chats, contacts, Orders, the forms they filled in, their profile, payout
+  // details, badges, the admin panel. (Checks of 28 and 29 December 2026: the e-mail and the password stayed in the form, so the next
+  // person pressed "Sign in" twice and was signed in as them; the bank details stayed hidden in the page.)
   function leavePage(){
-    if(REAL){ rulesForget(); state.auth.session=null; state.auth.profile=null; state.openChats.forEach(w=>w.remove()); state.openChats.clear(); Object.values(state.chatSubs||{}).forEach(ch=>sb.removeChannel(ch)); state.chatSubs={}; state.convs={}; state.lastUpdates={}; renderContacts(); Object.keys(PROFILES).forEach(k=>{ if(k.startsWith("u:") && !PROFILES[k].is_public) delete PROFILES[k]; });
-      state.currentProfile=null; $$("#page-account,#page-create-account,#page-settings,#page-contracts,#page-profile,#page-join-editor,#page-post-job").forEach(clearForms); $("#authNotice").innerHTML="";
-      $("#adminBody").innerHTML=""; refreshOrdersPage(); }
-    applyAuthUI(); closeMobileMenu(); toast(t("a_signedOut")); route("home");
+    if(REAL){ state.visit=(state.visit||0)+1; closeModal(); rulesForget(); state.auth.session=null; state.auth.profile=null; state.openChats.forEach(w=>w.remove()); state.openChats.clear(); Object.values(state.chatSubs||{}).forEach(ch=>sb.removeChannel(ch)); state.chatSubs={}; state.convs={}; state.lastUpdates={}; renderContacts(); Object.keys(PROFILES).forEach(k=>{ if(k.startsWith("u:") && !PROFILES[k].is_public) delete PROFILES[k]; });
+      Object.assign(state,{ currentProfile:null, unreadMsgs:0, openReports:0, pendingReviews:0, reviewInvites:[], goneChats:null, orderPrefill:{}, pendingRoute:null, avNudged:false }); state.jt.myJobs=[]; renderMyJobs();
+      PAYOUT={ methods:[], note:"" }; $("#payoutRows").innerHTML=""; STRIPE_ME=null; renderStripeBox(); $("#page-profile").innerHTML=""; $("#adminBody").innerHTML=""; refreshOrdersPage(); $("#avNudge").innerHTML=""; $("#avNudge").classList.add("hidden");
+      $$("#page-account,#page-create-account,#page-settings,#page-contracts,#page-join-editor,#page-post-job").forEach(clearForms); $("#authNotice").innerHTML=""; $$("#page-account .stat-num").forEach(x=>{ x.textContent="0"; }); }
+    applyAuthUI(); closeMobileMenu(); toast(t("a_signedOut")); route("home"); loadRealData();      // (what a visitor sees, loaded anew)
   }
   function clearForms(box){ $$("input,textarea",box).forEach(i=>{ if(i.type==="checkbox"||i.type==="radio") return; i.value=""; }); if($("#suAgree")) $("#suAgree").checked=false; }
   // Signed out in another tab: this one goes too. The library says so in every tab, except when it could not reach Supabase, and never to a
   // tab that was asleep; then the browser itself shows it (its session is gone, or somebody else's). Supabase is not asked from here:
   // somebody may have signed in since, and would be signed out.
-  function leftElsewhere(){ if(REAL && signedIn() && !state.signingOut){ closeModal(); leavePage(); } }
+  function leftElsewhere(){ if(REAL && signedIn() && !state.signingOut) leavePage(); }
   function sessionStillKept(){
     const u=storedUser(), me=myId(); if(!me || u===null || u==="?") return;
     if(u===me) state.sessionKept=me; else if(state.sessionKept===me) leftElsewhere();
@@ -4538,7 +4554,7 @@
         if(event==="SIGNED_OUT" || (session && signedIn() && session.user.id!==myId())) leftElsewhere();   // (or somebody else has signed in)
         state.auth.session=session; sessionStillKept();
         if(event==="PASSWORD_RECOVERY"){ await loadProfile(); applyAuthUI(); newPasswordModal(); return; }
-        if(event==="SIGNED_IN"||event==="USER_UPDATED"||event==="SIGNED_OUT"){ await loadProfile(); applyAuthUI(); if(event!=="TOKEN_REFRESHED") loadRealData(); if(event==="SIGNED_IN"){ afterAuthResume(); if(typeof maybeAskRules==="function") maybeAskRules(); } }
+        if(event==="SIGNED_IN"||event==="USER_UPDATED"){ await loadProfile(); applyAuthUI(); loadRealData(); if(event==="SIGNED_IN"){ afterAuthResume(); if(typeof maybeAskRules==="function") maybeAskRules(); } }
       });
     } else {
       $("#demoBanner")?.classList.remove("hidden");
@@ -5917,9 +5933,9 @@
   function msgHtml(m){
     const mine=m.sender===myId();
     if(m.kind==="report"){ const p=m.payload||{}; const st=p.status==="approved"?` · ${t("d_approved")}`:p.status==="changes_requested"?` · ${t("d_changesRequested")}`:""; return `<div class="report-card" data-msg="${m.id}"><strong>${escapeHtml(p.title||t("progressUpdateLabel"))}${st}</strong><div class="muted">${escapeHtml(p.message||"")}</div></div>`; }
-    if(m.kind==="change_request") return `<div class="bubble ${mine?"mine":""}"><strong>${t("requestChangesTitle")}:</strong> ${escapeHtml(m.body||"")}</div>`;
+    if(m.kind==="change_request") return `<div class="bubble ${mine?"mine":""}" data-msg="${m.id}"><strong>${t("requestChangesTitle")}:</strong> ${escapeHtml(m.body||"")}</div>`;
     if(m.kind==="contract") return contractCardHtml(m);
-    return `<div class="bubble ${mine?"mine":""}">${escapeHtml(m.body||"")}</div>`;
+    return `<div class="bubble ${mine?"mine":""}" data-msg="${m.id}">${escapeHtml(m.body||"")}</div>`;   // (data-msg: one that came over the live channel first is not drawn again when the sending is answered)
   }
   async function openChatReal(key){
     const id=keyToId(key);
@@ -6586,7 +6602,7 @@
     // for this site, so the browser hides them): said in plain words, never the browser's "Failed to fetch". e.read: only
     // reading something, so nothing can have half-happened.
     const unreachable=()=>{ const e=new Error(""); e.status=0; e.code="unreachable"; e.read=verb==="GET"; e.reason=""; e.message=fnPlain(e,false)||t("a_error"); return e; };
-    let r; try{ r=await fetch(FN_BASE+"/.netlify/functions/"+name,{ method:verb, headers:{ "content-type":"application/json", ...(session?{ authorization:"Bearer "+session.access_token }:{}) }, body:body?JSON.stringify(body):undefined }); }
+    let r; try{ r=await ask(FN_BASE+"/.netlify/functions/"+name,{ method:verb, headers:{ "content-type":"application/json", ...(session?{ authorization:"Bearer "+session.access_token }:{}) }, body:body?JSON.stringify(body):undefined }); }
     catch(err){ throw unreachable(); }
     let j=null; try{ j=await r.json(); }catch(e){}
     if(!r.ok&&!j&&r.status>=500) throw unreachable();   // Netlify's own error page (a time limit, an outage), not an answer from Cuvori's code
@@ -6987,7 +7003,7 @@
         $("#raLater",root).addEventListener("click",()=>{ closeModal(); state.rulesAsking=false; route("rules"); });
       });
   }
-  function rulesForget(){ state.rulesAsking=false; state.rulesSavedFor=null; }   // signed out: the next person is looked at afresh
+  function rulesForget(){ state.rulesAsking=false; state.rulesSaving=false; state.rulesSavedFor=null; }   // signed out: the next person is looked at afresh
   // Agreed to on the sign-up form: saved for the person it was ticked for, whoever closed the window before, and not asked again while
   // it is being saved; when that fails they are asked. Anybody else is asked in the window, nobody agrees for them. (Check of 28 December
   // 2026: after somebody else had closed the window it was not saved, and most new people were asked again seconds after agreeing.)
