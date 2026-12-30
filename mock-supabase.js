@@ -167,6 +167,13 @@
     const st=clientStats(row.owner); if(st.repeat_no_hire) flag("repeat_no_hire",{jobs_posted:st.jobs_posted,hires:st.hires,account_days:st.account_days},2); };
   window.__jobsMock={ SETTINGS, clientStats, jobRisk, budgetCents };
 
+  // Like the real library: every answer to the page comes through the fetch the page gave it (createClient's global.fetch), so the page
+  // can let an answer end there. window.__mockWait: how long an answer takes, in ms (the change itself is made at once). What a test asks
+  // for itself (window.__sb) does not go through the page.
+  let pageFetch=null;
+  const through=(what,answer)=>(pageFetch||((...a)=>window.fetch(...a)))("https://x.supabase.co/rest/v1/"+what,{}).then(()=>answer);
+  const forPage=()=>{ const c=Object.create(client); c.from=(...a)=>{ const q=client.from(...a); return q&&q.viaPage?q.viaPage():q; };
+    c.rpc=(fn,...a)=>{ const pr=through("rpc/"+fn, client.rpc(fn,...a)); pr.maybeSingle=pr.single=()=>pr.then(r=>({...r, data:Array.isArray(r.data)?(r.data[0]||null):r.data})); return pr; }; return c; };
   function query(table){
     const st = { filters:[], order:null, limit:null, op:"select", vals:null, single:false, maybe:false, sel:"*" };
     const rows = () => db[table];
@@ -177,6 +184,7 @@
       in(k,v){ st.filters.push({kind:"in",k,v}); return q; },
       order(k,o){ st.order={k,asc:!o||o.ascending!==false}; return q; },
       limit(n){ st.limit=n; return q; },
+      viaPage(){ st.page=true; return q; },
       single(){ st.single=true; return q; },
       maybeSingle(){ st.maybe=true; return q; },
       insert(vals){ st.op="insert"; st.vals=Array.isArray(vals)?vals:[vals]; return q; },
@@ -243,7 +251,8 @@
             const keep = rows().filter(x=>!match(x)); db[table].length=0; keep.forEach(x=>db[table].push(x)); out=null;
           }
         }catch(e){ error={message:e.message}; }
-        return Promise.resolve({ data:out, error }).then(res, rej);
+        const answer=Promise.resolve({ data:out, error });
+        return (st.page?through(table, answer):answer).then(res, rej);
       }
     };
     return q;
@@ -635,6 +644,8 @@
   window.__mockEscrow = false; const FAKE_STRIPE={ transfers:[], refunds:[] }; window.__fakeStripe=FAKE_STRIPE;
   const realFetch = window.fetch.bind(window);
   window.fetch = async (url, init={}) => {
+    if(String(url).startsWith("https://x.supabase.co/rest/v1/")){ if(window.__mockWait) await new Promise(r=>setTimeout(r,window.__mockWait)); return new Response("{}",{status:200}); }
+    if(window.__mockWait && String(url).includes("/.netlify/functions/")) await new Promise(r=>setTimeout(r,window.__mockWait));
     const u=String(url); if(!u.includes("/.netlify/functions/")) return realFetch(url, init);
     const name=u.split("/.netlify/functions/")[1].split("?")[0]; const body=init.body?JSON.parse(init.body):{}; const method=init.method||"GET";
     const res=(status,data)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
@@ -675,6 +686,6 @@
     if(name==="stripe-resolve"){ if(!me.is_admin) return res(403,{error:"Admins only"}); const c=db.contracts.find(x=>x.id===body.contract_id); if(!c||!["funded","delivered","disputed"].includes(c.status)) return res(409,{error:"not holding"}); const total=oheld2(c)||c.amount_cents; let ed=0; if(body.decision==="release") ed=total; else if(body.decision==="split") ed=Math.round(total*body.editor_percent/100); const rf=total-ed; /* plan 2: the freelancer's share is before the commission; the client's refund pays none */ let pay2=null; if(ed&&plan2(c)) pay2=release2(c,ed,"tr_"+c.id.slice(0,6)+"d","resolve"); else if(ed) FAKE_STRIPE.transfers.push({contract:c.id,amount:ed}); if(rf) FAKE_STRIPE.refunds.push({contract:c.id,amount:rf}); if(rf&&plan2(c)) db.order_payments.push({id:uuid(),order_id:c.id,kind:"refund",amount_cents:rf,fee_cents:0,pricing_version:c.pricing_version,provider:"stripe",provider_ref:"re_"+c.id.slice(0,6)+"d",status:"succeeded",note:"resolve",created_at:new Date().toISOString()}); const wasDisputed=c.status==="disputed"; c.status=ed?"completed":"refunded"; c.resolution=body.decision; c.split_editor_cents=ed; if(!pay2) c.released_cents=(c.released_cents||0)+ed; c.refunded_cents=(c.refunded_cents||0)+rf; olog2(c,"resolved",{editor_cents:ed,refund_cents:rf,decision:body.decision,...(pay2?{commission_cents:pay2.commission,payout_cents:pay2.sent}:{})}); evt(c,"resolved_"+body.decision); if(wasDisputed){ const loser=body.decision==="refund"?c.editor:body.decision==="release"?c.client:null; if(loser) db.user_flags.push({id:uuid(),user_id:loser,kind:"dispute_lost",reason:"Lost dispute on \""+c.title+"\"",contract_id:c.id,created_by:me.id,created_at:new Date().toISOString()}); } if(body.note) db.messages.push({id:uuid(),conversation_id:c.conversation_id,sender:me.id,kind:"text",body:"Cuvori decision: "+body.note,created_at:new Date().toISOString()}); return res(200,{ok:true}); }
     return res(404,{error:"unknown function"});
   };
-  window.supabase = { createClient(){ return client; } };
+  window.supabase = { createClient(url,key,options){ pageFetch=(options&&options.global&&options.global.fetch)||null; window.__sbOptions=options; return forPage(); } };
   const cfg={supabaseUrl:"https://x.supabase.co",supabaseAnonKey:"key"}; Object.defineProperty(window,"CUVORI_CONFIG",{get(){return cfg;},set(v){ if(v&&typeof v==="object") for(const k in v){ if(k!=="supabaseUrl"&&k!=="supabaseAnonKey") cfg[k]=v[k]; } }});   // the page's own flags (facebookLogin…) flow through; the keys stay fake
 })();
